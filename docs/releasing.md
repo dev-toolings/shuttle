@@ -1,6 +1,6 @@
 # Releasing
 
-Internal runbook for cutting a `shuttle` release.
+Maintainer runbook for cutting a `shuttle` release.
 
 ---
 
@@ -55,16 +55,18 @@ development builds must remain explicitly acknowledged with
 make build
 ```
 
-## Publishing to the public repository
+## Publishing a signed release
 
-The signing key stays in the private repository's workflow, so the public release is
-copied from it. After the workflow of a tag succeeds:
+Use a checkout of `dev-toolings/shuttle`. Push the reviewed main commit and its
+release tag, then check out that exact tag on the signing workstation. Repository
+variables named `SHUTTLE_RELEASE_*` hold the public trust configuration. The
+private key remains in the workstation's signing file, with mode 0600 or 0400.
 
 ```sh
-sh scripts/publish-public.sh --push Shuttle shuttle@users.noreply.github.com
-gh release download vX.Y.Z -D /tmp/release
-gh release create vX.Y.Z -R dev-toolings/shuttle /tmp/release/* --title vX.Y.Z --latest --notes "..."
+git switch --detach vX.Y.Z
+sh scripts/release-publish-local.sh vX.Y.Z
 ```
 
-The export refuses to run if it matches `tmp/public-denylist`. The public tag must point
-at the commit pushed by the export: create it before `gh release create`.
+The script checks the GitHub tag, builds and signs the assets locally, and
+verifies them before creating a draft release. It reads all seven assets back
+from GitHub and publishes the release only when their bytes match.

@@ -1,5 +1,12 @@
 # Shuttle: active changes
 
+## Publication signée depuis le dépôt public
+
+- La commande de publication vérifie le tag public, signe sur le poste de
+  publication et compare les fichiers du brouillon avant sa mise en ligne.
+- La clé privée reste dans le fichier de signature local. Les clients
+  continuent de vérifier les releases avec la même clé publique.
+
 ## Les imports Go et les outils de recette utilisaient encore l'ancien nom
 
 - Le module Go correspond désormais à son chemin dans le dépôt public,
