@@ -1554,11 +1554,19 @@ func validate(cfg *Config) error {
 	if web.Healthcheck.Path == "" || !strings.HasPrefix(web.Healthcheck.Path, "/") || strings.ContainsAny(web.Healthcheck.Path, "\r\n") {
 		return fmt.Errorf("services.%s.healthcheck.path must be an absolute HTTP path", primary)
 	}
+	// An internal application publishes nothing: its primary service is not
+	// behind Caddy, so stop-first there leaves no route without an answer. It
+	// is what a single-instance stateful service (Redis, RabbitMQ) needs to
+	// never run two tasks on one data volume.
+	published := primary
+	if cfg.IsInternal() {
+		published = ""
+	}
 	for _, name := range sortedServiceNames(cfg.Services) {
 		if err := validateServiceResources(name, cfg.Services[name]); err != nil {
 			return err
 		}
-		if err := validateServiceUpdateOrder(name, cfg.Services[name], primary); err != nil {
+		if err := validateServiceUpdateOrder(name, cfg.Services[name], published); err != nil {
 			return err
 		}
 		if err := validateServiceUpdateParallelism(name, cfg.Services[name]); err != nil {
