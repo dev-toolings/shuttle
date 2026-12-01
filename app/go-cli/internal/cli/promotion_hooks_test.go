@@ -43,6 +43,16 @@ func TestPreDeployAttachesEveryServiceNetwork(t *testing.T) {
 	}
 }
 
+// Compose also writes a service's networks as a map, which is the only way to
+// give it aliases. That form used to fail the parse of the whole compose file.
+func TestComposeServiceNetworksAcceptTheMapFormWithAliases(t *testing.T) {
+	parsed := parseComposeString(t, "services:\n  redis:\n    image: redis\n    networks:\n      caddy_network:\n        aliases: [redis, cache]\n      default: {}\nnetworks:\n  caddy_network:\n    external: true\n    name: caddy_network\n")
+	got := strings.Join(preDeployNetworks("shared", "redis", parsed), " ")
+	if got != "caddy_network shared_default" {
+		t.Fatalf("map-form networks resolved to %q", got)
+	}
+}
+
 func TestPreDeployServiceCreateUsesAOneShotJob(t *testing.T) {
 	args, err := preDeployServiceCreateArgs(rootplan.PreDeployOperation{
 		App:     "api-core",
