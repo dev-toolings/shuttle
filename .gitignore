@@ -16,9 +16,9 @@ data/
 .ig/
 
 # build artifacts
-app/go-cli/shuttle
+/app/go-cli/shuttle
 .claude/worktrees/
-shuttle
+/shuttle
 backups/
 
 # playwright mcp session artifacts

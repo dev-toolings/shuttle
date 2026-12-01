@@ -1,5 +1,10 @@
 # Shuttle: active changes
 
+## L'export public omettait le point d'entrée de Shuttle
+
+- L'export ajoute tous les fichiers suivis qui ont passé son filtrage. La règle
+  Git qui ignore le binaire local cible désormais son chemin exact.
+
 ## Publication signée depuis le dépôt public
 
 - La commande de publication vérifie le tag public, signe sur le poste de
