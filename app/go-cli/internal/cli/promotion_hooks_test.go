@@ -77,6 +77,11 @@ func TestPreDeployUsesThePinnedImageOfAServiceThatIsNotBuilt(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no pushed image digest") {
 		t.Fatalf("the compose image of a generated service was used: %v", err)
 	}
+	rabbit := &config.Config{App: "shared", Production: config.ProductionConfig{RabbitMQ: true}, Deploy: config.Deploy{PreDeploy: &config.PreDeploy{Service: "rabbitmq", Command: []string{"true"}}}}
+	err = runPreDeployHook(rabbit, nil, trustedHostIdentity{}, nil, "", map[string]string{}, secretManifest{}, parseComposeString(t, "services:\n  rabbitmq:\n    image: rabbitmq:4-management-alpine@sha256:0452ee3fd3b9a74160b251e693338616b464f22df4d4ba43304c101bebdca292\n"))
+	if err == nil || !strings.Contains(err.Error(), "no pushed image digest") {
+		t.Fatalf("the compose image of the generated RabbitMQ was used: %v", err)
+	}
 }
 
 // The root helper builds a Caddy route from a dev.shuttle.domain deploy label
