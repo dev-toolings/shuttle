@@ -4,8 +4,9 @@
 
 - The README is now in English, in GitHub format, with the Shuttle logo
   (`docs/assets/shuttle-logo.svg`), CI, security audit, release and license
-  badges, and a section on stacks with nothing to build. Its content is
-  otherwise unchanged.
+  badges. It adds a section on stacks with nothing to build, the `gofmt`
+  check, `make install` and a link to the release guide; the rest of its
+  content is translated unchanged.
 
 ## A stack with nothing to build can be deployed (DEV-DEPL-65)
 

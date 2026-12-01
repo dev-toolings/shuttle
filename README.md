@@ -293,14 +293,14 @@ go test -race ./...
 go build ./cmd/shuttle
 ```
 
-To run the CLI built from these sources, use `make install` (never
-`shuttle update`). The configuration contract is described in
+From the repository root, `make install` installs the CLI built from these
+sources (never use `shuttle update` for that). The configuration contract is described in
 [`docs/configuration.md`](docs/configuration.md), and operations in
 [`docs/operations.md`](docs/operations.md). Releases follow
 [`docs/releasing.md`](docs/releasing.md).
 
-The acceptance test on a freshly reset VPS is automated by `sh scripts/e2e-vps.sh`,
-with the target, domain and binary given explicitly; it keeps its configuration
+The acceptance test on a freshly reset VPS is automated by
+`sh scripts/e2e-vps.sh`, run from the repository root, with the target, domain and binary given explicitly; it keeps its configuration
 and evidence under `tmp/vps-e2e/`. The first deploy measures the cold cache; the
 second checks that the warm-cache deploy fits the budget declared by the
 generated configuration.
