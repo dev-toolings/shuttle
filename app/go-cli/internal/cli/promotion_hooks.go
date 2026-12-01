@@ -135,8 +135,11 @@ func runPreDeployHook(cfg *config.Config, client *ssh.Client, identity trustedHo
 		return nil
 	}
 	image := strings.TrimSpace(images[hook.Service])
-	// A service Shuttle does not build runs the image its compose file pins.
-	if image == "" && parsed != nil {
+	// A service Shuttle does not build runs the image its compose file pins,
+	// unless production.redis or production.rabbitmq replaces that service with
+	// the generated one, whose image is not the compose file's.
+	generated := hook.Service == "redis" && cfg.Production.Redis || hook.Service == "rabbitmq" && cfg.Production.RabbitMQ
+	if image == "" && parsed != nil && !generated {
 		image = strings.TrimSpace(parsed.Services[hook.Service].Image)
 	}
 	if !digestImage.MatchString(image) {

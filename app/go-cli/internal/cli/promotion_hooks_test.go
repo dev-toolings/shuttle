@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -68,22 +70,43 @@ func TestPreDeployUsesThePinnedImageOfAServiceThatIsNotBuilt(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no pushed image digest") {
 		t.Fatalf("an image without a digest must still be refused, got %v", err)
 	}
+	// production.redis replaces the compose service with the generated one:
+	// its image is not the compose file's, so the hook must not run that one.
+	cfg.Production.Redis = true
+	err = runPreDeployHook(cfg, nil, trustedHostIdentity{}, nil, "", map[string]string{}, secretManifest{}, parseComposeString(t, pinned))
+	if err == nil || !strings.Contains(err.Error(), "no pushed image digest") {
+		t.Fatalf("the compose image of a generated service was used: %v", err)
+	}
 }
 
 // The root helper builds a Caddy route from a dev.shuttle.domain deploy label
 // alone; written in an internal application's compose file, it would publish
-// the application its configuration declares unreachable.
+// the application its configuration declares unreachable. Checked through the
+// preparation infra recreate runs, which shares checkDeployInputs with deploy.
 func TestInternalStackRefusesARouteLabel(t *testing.T) {
-	cfg := &config.Config{App: "shared", Expose: config.ExposeInternal}
-	for _, labels := range []string{"{dev.shuttle.domain: shared.example.com}", "[\"dev.shuttle.domain=shared.example.com\"]"} {
-		parsed := parseComposeString(t, "services:\n  rabbitmq:\n    image: rabbitmq\n    deploy:\n      labels: "+labels+"\n")
-		if err := validateInternalStackHasNoRoute(parsed, cfg); err == nil || !strings.Contains(err.Error(), "dev.shuttle.domain") {
-			t.Fatalf("labels %s were not refused: %v", labels, err)
+	const service = "services:\n  web:\n    build: .\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n    deploy:\n      labels: "
+	for _, test := range []struct{ labels, want string }{
+		{"{dev.shuttle.domain: shared.example.com}", "dev.shuttle.domain"},
+		{"[\"dev.shuttle.domain=shared.example.com\"]", "dev.shuttle.domain"},
+		{"{team: infra}", ""},
+	} {
+		project := infraProject{cfg: adoptionApplyConfig(t)}
+		project.cfg.Expose = config.ExposeInternal
+		project.cfg.Infrastructure.PublicKey = writeOperatorPublicKey(t)
+		project.cfg.Setup.OperatorUser = "ops"
+		project.cfg.Setup.OperatorPublicKey = writeOperatorPublicKey(t)
+		compose := filepath.Join(t.TempDir(), "docker-compose.yml")
+		project.cfg.Deploy.ComposeFiles = []string{compose}
+		if err := os.WriteFile(compose, []byte(service+test.labels+"\n"), 0o600); err != nil {
+			t.Fatal(err)
 		}
-	}
-	parsed := parseComposeString(t, "services:\n  rabbitmq:\n    image: rabbitmq\n    deploy:\n      labels: {team: infra}\n")
-	if err := validateInternalStackHasNoRoute(parsed, cfg); err != nil {
-		t.Fatalf("an unrelated label was refused: %v", err)
+		_, err := prepareInfraRecreate(project)
+		if test.want == "" && err != nil {
+			t.Fatalf("labels %s were refused: %v", test.labels, err)
+		}
+		if test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
+			t.Fatalf("labels %s were not refused: %v", test.labels, err)
+		}
 	}
 }
 
