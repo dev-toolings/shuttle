@@ -12,6 +12,15 @@
   relève. Le service publié d'une application publique reste refusé.
 - Les `networks` d'un service peuvent s'écrire sous forme de map, avec
   `aliases`. Cette forme faisait échouer la lecture du fichier compose.
+- Un service compose nommé `redis` ou `rabbitmq` est vérifié avant toute
+  opération : compte du volume de données et volume `<app>_<service>_data`.
+  Seul le helper le refusait, après la réservation de l'opération, ce qui
+  laissait `recovery_required`, ou après la destruction de l'invité pour
+  `infra recreate`.
+- Une application `expose: internal` refuse un label `dev.shuttle.domain`
+  écrit dans son fichier compose : il la publierait derrière Caddy.
+- `deploy.pre_deploy` sur un service non construit utilise l'image que le
+  fichier compose fixe par digest.
 
 ## L'export public omettait le point d'entrée de Shuttle
 

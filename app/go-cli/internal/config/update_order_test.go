@@ -55,9 +55,9 @@ func TestValidateAcceptsStopFirstOnTheInternalPrimaryService(t *testing.T) {
 	service.UpdateOrder = UpdateOrderStopFirst
 	cfg.Services["agent-next"] = service
 
-	// Like TestInternalApplicationNeedsNoDomain, validate() goes on to the
-	// server block the fixture omits; it must not stop on the update order.
-	if err := validate(cfg); err != nil && strings.Contains(err.Error(), "update_order") {
+	// The fixture omits the server block, which validate() checks after the
+	// update order: reaching that error proves the update order was accepted.
+	if err := validate(cfg); err == nil || !strings.Contains(err.Error(), "singular server block") {
 		t.Fatalf("stop-first on the primary service of an internal application: %v", err)
 	}
 }

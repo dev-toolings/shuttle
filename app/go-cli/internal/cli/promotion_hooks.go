@@ -135,7 +135,11 @@ func runPreDeployHook(cfg *config.Config, client *ssh.Client, identity trustedHo
 		return nil
 	}
 	image := strings.TrimSpace(images[hook.Service])
-	if !strings.Contains(image, "@sha256:") {
+	// A service Shuttle does not build runs the image its compose file pins.
+	if image == "" && parsed != nil {
+		image = strings.TrimSpace(parsed.Services[hook.Service].Image)
+	}
+	if !digestImage.MatchString(image) {
 		return fmt.Errorf("deploy.pre_deploy.service %s has no pushed image digest", hook.Service)
 	}
 	var sources []string
