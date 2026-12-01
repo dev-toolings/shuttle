@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
@@ -82,6 +83,29 @@ type composeFile struct {
 	Raw map[string]any `yaml:"-"`
 }
 
+// serviceNetworks is the list of network keys a service joins. Compose writes
+// it either as a list or as a map whose values carry per-network settings such
+// as aliases; only the keys matter here, and the raw document keeps the rest.
+type serviceNetworks []string
+
+func (networks *serviceNetworks) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.MappingNode {
+		keys := make([]string, 0, len(node.Content)/2)
+		for i := 0; i < len(node.Content); i += 2 {
+			keys = append(keys, node.Content[i].Value)
+		}
+		sort.Strings(keys)
+		*networks = keys
+		return nil
+	}
+	var list []string
+	if err := node.Decode(&list); err != nil {
+		return err
+	}
+	*networks = list
+	return nil
+}
+
 type composeService struct {
 	Build         any               `yaml:"build,omitempty"`
 	Image         string            `yaml:"image,omitempty"`
@@ -92,7 +116,7 @@ type composeService struct {
 	Ports         []any             `yaml:"ports,omitempty"`
 	DependsOn     any               `yaml:"depends_on,omitempty"`
 	Restart       string            `yaml:"restart,omitempty"`
-	Networks      []string          `yaml:"networks,omitempty"`
+	Networks      serviceNetworks   `yaml:"networks,omitempty"`
 	EnvFile       any               `yaml:"env_file,omitempty"`
 	Labels        map[string]string `yaml:"labels,omitempty"`
 	Command       any               `yaml:"command,omitempty"`

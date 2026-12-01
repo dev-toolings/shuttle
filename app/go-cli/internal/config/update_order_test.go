@@ -46,6 +46,22 @@ func TestValidateRejectsStopFirstOnThePublishedService(t *testing.T) {
 	}
 }
 
+// An internal application has no service behind Caddy. Its primary service may
+// step aside before its replacement starts, which a single-instance stateful
+// service (RabbitMQ, Redis on one data volume) needs.
+func TestValidateAcceptsStopFirstOnTheInternalPrimaryService(t *testing.T) {
+	cfg := internalFixture()
+	service := cfg.Services["agent-next"]
+	service.UpdateOrder = UpdateOrderStopFirst
+	cfg.Services["agent-next"] = service
+
+	// The fixture omits the server block, which validate() checks after the
+	// update order: reaching that error proves the update order was accepted.
+	if err := validate(cfg); err == nil || !strings.Contains(err.Error(), "singular server block") {
+		t.Fatalf("stop-first on the primary service of an internal application: %v", err)
+	}
+}
+
 // The override is an exception, not a knob: unset means the zero-downtime
 // default, including for services with no entry in the configuration at all.
 func TestUpdateOrderResolvesTheDefault(t *testing.T) {

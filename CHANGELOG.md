@@ -1,5 +1,27 @@
 # Shuttle: active changes
 
+## Une application sans build peut être déployée (DEV-DEPL-65)
+
+- Un stack fait uniquement d'images publiées, par exemple Redis et RabbitMQ,
+  se déploie sous `deploy.strategy: swarm` si chaque service fixe son image
+  par digest. Le déploiement ne lance ni builder, ni tunnel vers le registre,
+  ni push. Un service sans digest reste refusé, avec son nom dans le message.
+- Le service principal d'une application `expose: internal` peut utiliser
+  `update_order: stop-first`. Rien n'est publié derrière Caddy, et un RabbitMQ
+  ou un Redis seul sur un volume ne doit jamais tourner à côté de sa
+  relève. Le service publié d'une application publique reste refusé.
+- Les `networks` d'un service peuvent s'écrire sous forme de map, avec
+  `aliases`. Cette forme faisait échouer la lecture du fichier compose.
+- Un service compose nommé `redis` ou `rabbitmq` est vérifié avant toute
+  opération : compte du volume de données et volume `<app>_<service>_data`.
+  Seul le helper le refusait, après la réservation de l'opération, ce qui
+  laissait `recovery_required`, ou après la destruction de l'invité pour
+  `infra recreate`.
+- Une application `expose: internal` refuse un label `dev.shuttle.domain`
+  écrit dans son fichier compose : il la publierait derrière Caddy.
+- `deploy.pre_deploy` sur un service non construit utilise l'image que le
+  fichier compose fixe par digest.
+
 ## L'export public omettait le point d'entrée de Shuttle
 
 - L'export ajoute tous les fichiers suivis qui ont passé son filtrage. La règle
