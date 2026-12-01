@@ -1,5 +1,17 @@
 # Shuttle: active changes
 
+## Les binaires compilés avec Go 1.27.3 embarquaient la vulnérabilité GO-2026-6859 (16-11-2026)
+
+- Cause : la toolchain `go1.27.3` porte GO-2026-6859 dans `net/http` (plantage du serveur HTTP/1, course sur les en-têtes de `MaxBytesReader`), corrigée en `go1.27.4`. `govulncheck` la juge atteignable par les chemins client HTTP : webhooks (`internal/monitoring/alerts.go`), export S3 des sauvegardes (`internal/backup/cloud.go`) et `shuttle update` (`internal/cli/update.go`), avec 34 traces. Elle est passée inaperçue parce que les jobs GitHub Actions ne démarrent plus depuis le 8 novembre 2026 environ (facturation du compte), alors que seule la porte de release locale (`scripts/release.sh`) lance `govulncheck`.
+- Correction : `app/go-cli/go.mod` déclare `toolchain go1.27.4`. `scripts/ci-local.sh` lit cette version pour choisir l'image Go, et les workflows utilisent `stable`.
+- Compatibilité : aucun changement de configuration, de protocole ni de comportement.
+
+## Le plan à blanc acceptait 35 secrets que le helper refuse au-delà de 32 (08-11-2026)
+
+- Cause : la validation de `config.json` comptait les secrets applicatifs en retirant toujours les trois clés d'infrastructure (`REDIS_PASSWORD`, `RABBITMQ_PASSWORD`, `POSTGRES_PASSWORD`), même non déclarées. Une configuration de 35 secrets `host` (une application) chargeait et passait `deploy --dry-run`, puis le helper la refusait en plein déploiement (`host secrets operation must name between 1 and 32 keys`), avec une opération à récupérer.
+- Correction : le plafond compte exactement les clés que l'opération transporte (`ApplicationSecretKeys`), comme le helper. Une configuration au-delà de 32 est refusée au chargement, avec le nombre de secrets.
+- Compatibilité : plafond et protocole signé inchangés. Seules les configurations que le helper refusait déjà sont maintenant refusées plus tôt.
+
 ## Doctor échouait sans expliquer le chemin de readiness manquant (07-11-2026)
 
 - Cause : pour une application publique sans bloc `readiness`, le plan d'audit refusait le chemin vide avec une erreur obscure.

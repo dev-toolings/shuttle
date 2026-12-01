@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -113,5 +114,21 @@ func TestHostBackendRequiresDeclaredSecrets(t *testing.T) {
 `)
 	if err == nil || !strings.Contains(err.Error(), "declares no application secret") {
 		t.Fatalf("expected the empty declaration to be refused, got %v", err)
+	}
+}
+
+// The root helper refuses a host-secrets operation naming more than 32 keys. The
+// configuration used to subtract the three infrastructure keys whether or not
+// they were declared, so 35 application secrets loaded, passed the dry run and
+// were refused on the host mid-deploy (an application, 08-11-2026), leaving an
+// operation to recover. The load must refuse what the helper will refuse.
+func TestLoadRefusesMoreApplicationSecretsThanTheHelperCarries(t *testing.T) {
+	var items strings.Builder
+	for i := 0; i <= MaxApplicationSecrets; i++ {
+		fmt.Fprintf(&items, "    KEY_%02d:\n      services: [web]\n", i)
+	}
+	_, err := loadYAML(t, validConfig+"secrets:\n  backend: host\n  host:\n    env_file: /opt/demo/.env\n  items:\n"+items.String())
+	if err == nil || !strings.Contains(err.Error(), "33 application secrets") {
+		t.Fatalf("33 application secrets must be refused at load, got %v", err)
 	}
 }

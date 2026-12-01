@@ -1698,7 +1698,11 @@ func validate(cfg *Config) error {
 		if err := validateSecretItems(cfg.Secrets.Items); err != nil {
 			return err
 		}
-		if count := len(cfg.Secrets.Items) - len(InfrastructureSecretKeys); count > MaxApplicationSecrets {
+		// Count what the host operation will carry, not the declared items minus
+		// every infrastructure key: subtracting the three whether or not they were
+		// declared let 35 application secrets load and pass the dry run, then the
+		// root helper refused them mid-deploy (rootplan.MaxHostSecretKeys).
+		if count := len(cfg.ApplicationSecretKeys()); count > MaxApplicationSecrets {
 			return fmt.Errorf("secrets.items declares %d application secrets, above the %d Shuttle carries", count, MaxApplicationSecrets)
 		}
 		for key, item := range cfg.Secrets.Items {
