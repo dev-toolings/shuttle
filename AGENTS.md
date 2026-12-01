@@ -47,5 +47,5 @@ remplacer les bases, volumes, comptes ou services en production.
 
 Preserver les modifications deja presentes dans l'arbre de travail. Pour lancer
 le CLI compile depuis ces sources, utiliser `make install`, jamais `shuttle update`.
-Documenter les changements utilisateur en tete de CHANGELOG.md et lancer
-les tests adaptes. Depuis app/go-cli, lancer gofmt -l ., go vet ./... et go test ./....
+A chaque changement utilisateur, mettre a jour CHANGELOG.md (en tete) et
+README.md, en anglais, et lancer les tests adaptes. Depuis app/go-cli, lancer gofmt -l ., go vet ./... et go test ./....

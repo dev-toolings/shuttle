@@ -1,26 +1,34 @@
 # Shuttle: active changes
 
-## Une application sans build peut être déployée (DEV-DEPL-65)
+## README in English, with a logo
 
-- Un stack fait uniquement d'images publiées, par exemple Redis et RabbitMQ,
-  se déploie sous `deploy.strategy: swarm` si chaque service fixe son image
-  par digest. Le déploiement ne lance ni builder, ni tunnel vers le registre,
-  ni push. Un service sans digest reste refusé, avec son nom dans le message.
-- Le service principal d'une application `expose: internal` peut utiliser
-  `update_order: stop-first`. Rien n'est publié derrière Caddy, et un RabbitMQ
-  ou un Redis seul sur un volume ne doit jamais tourner à côté de sa
-  relève. Le service publié d'une application publique reste refusé.
-- Les `networks` d'un service peuvent s'écrire sous forme de map, avec
-  `aliases`. Cette forme faisait échouer la lecture du fichier compose.
-- Un service compose nommé `redis` ou `rabbitmq` est vérifié avant toute
-  opération : compte du volume de données et volume `<app>_<service>_data`.
-  Seul le helper le refusait, après la réservation de l'opération, ce qui
-  laissait `recovery_required`, ou après la destruction de l'invité pour
-  `infra recreate`.
-- Une application `expose: internal` refuse un label `dev.shuttle.domain`
-  écrit dans son fichier compose : il la publierait derrière Caddy.
-- `deploy.pre_deploy` sur un service non construit utilise l'image que le
-  fichier compose fixe par digest.
+- The README is now in English, in GitHub format, with the Shuttle logo
+  (`docs/assets/shuttle-logo.svg`), CI, security audit, release and license
+  badges, and a section on stacks with nothing to build. Its content is
+  otherwise unchanged.
+
+## A stack with nothing to build can be deployed (DEV-DEPL-65)
+
+- A stack made only of published images, for example Redis and RabbitMQ,
+  deploys under `deploy.strategy: swarm` when every service pins its image by
+  digest. The deploy starts no builder, opens no registry tunnel and pushes
+  nothing. A service without a digest is still refused, by name.
+- The primary service of an `expose: internal` application may use
+  `update_order: stop-first`. Nothing is published behind Caddy, and a single
+  RabbitMQ or Redis on one volume must never run beside its replacement. The
+  published service of a public application is still refused.
+- A service's `networks` may be written as a map, with `aliases`. That form
+  made the compose file fail to load.
+- A compose service named `redis` or `rabbitmq` is checked before any
+  operation: the account that owns its data volume and the
+  `<app>_<service>_data` volume. Only the helper refused it, after the
+  operation was reserved, which left `recovery_required`, or after the guest
+  was destroyed for `infra recreate`.
+- An `expose: internal` application refuses a `dev.shuttle.domain` label
+  written in its compose file: it would publish the application behind Caddy.
+- `deploy.pre_deploy` on a service that is not built uses the image its
+  compose file pins by digest, unless `production.redis` or
+  `production.rabbitmq` replaces that service.
 
 ## L'export public omettait le point d'entrée de Shuttle
 
