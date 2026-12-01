@@ -776,6 +776,21 @@ reachable is a configuration whose answer you cannot trust.
 Every other hardening still applies: read-only root filesystem, dropped
 capabilities, resource limits, healthchecks and digest-pinned images.
 
+## Applications with nothing to build
+
+A stack made only of published images, such as an infrastructure stack with
+Redis and RabbitMQ, has no `build:` section. Under `deploy.strategy: swarm` it
+deploys when every service names its image by digest
+(`image: redis:7-alpine@sha256:...`); a service without a digest is refused
+before anything runs. Such a deploy starts no builder, opens no registry tunnel
+and pushes nothing: the signed stack runs the digests the compose file names.
+
+A service named `redis` or `rabbitmq` is checked by the helper as the
+application's data service: it must run as the image's account (`999:1000`,
+`100:101`) and mount the volume whose key and name are `<app>_redis_data` or
+`<app>_rabbitmq_data`. A service's `networks` may use the map form, for example
+to keep network `aliases` that other stacks resolve.
+
 ## Task limits
 
 Every service gets `cpus: 1.0` and `memory: 768M` unless it says otherwise. That
@@ -823,7 +838,9 @@ during a rollback would recreate the overlap at the worst possible moment.
 
 **The published service may not opt out.** It is the one behind Caddy, and
 stop-first there creates a window with nothing answering. Configuration is
-refused rather than discovered mid-promotion.
+refused rather than discovered mid-promotion. An `expose: internal` application
+publishes nothing, so its primary service may use `stop-first`: a single
+RabbitMQ or Redis on one data volume must never run beside its replacement.
 
 ## Where the secret values live
 
