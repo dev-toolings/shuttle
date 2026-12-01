@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/readiness"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/readiness"
 )
 
 func TestDoctorStrictFlagIsRegistered(t *testing.T) {

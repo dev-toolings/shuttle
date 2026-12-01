@@ -5,7 +5,7 @@ package cli
 import (
 	"context"
 	"errors"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 )
 
 func controlRootOperation(context.Context, rootplan.Plan) ([]byte, error) {

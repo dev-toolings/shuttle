@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 )
 
 // A declared major is the one the checkpoint installs and configures, end to

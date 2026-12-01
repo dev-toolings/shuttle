@@ -13,10 +13,45 @@ const ModeMonolith = "monolith"
 const phpRuntimeImage = "__SHUTTLE_FRANKENPHP_IMAGE__"
 
 // composerImage supplies Composer only to build stages; generated production
-// images never retain it.
-const composerImage = "composer/composer:2-bin"
+// images never retain it. It is resolved and pinned by digest like every
+// other base: the floating `2-bin` tag it used to be kept every build on
+// `docker build --pull` and left the Composer that installed the production
+// vendor/ unnamed, so `doctor --outdated` could not compare it either.
+const composerImage = "__SHUTTLE_COMPOSER_IMAGE__"
 
 const bunAssetImage = "__SHUTTLE_BUN_IMAGE__"
+
+// phpHashedAssetCache is the part of both PHP production stages that lets a
+// browser keep content-hashed assets. It goes through the FrankenPHP image's
+// own /etc/frankenphp/Caddyfile, which is the file these images run with and
+// which expands CADDY_SERVER_EXTRA_DIRECTIVES inside its site block.
+const phpHashedAssetCache = `# Browser cache for content-hashed assets.
+# Without a Cache-Control header a browser revalidates every script and
+# stylesheet on every visit, although a file whose name carries the hash of its
+# content can never change under that name. The header is "immutable" for a
+# year, which no deploy can take back from a browser, so it is only sent when
+# three things hold at once: the path is a compiled output directory, the
+# manifest the compiler writes next to it exists, and the file name ends with a
+# hash. public/assets is AssetMapper (asset-map:compile), public/build/assets is
+# Vite. A hand-written public/assets/style.css, the manifests themselves and
+# Encore output (its hashing is a project setting) are left alone.
+# The here-document delimiter is quoted: the "$" of the expressions is literal.
+# A project that sets CADDY_SERVER_EXTRA_DIRECTIVES itself replaces this value.
+COPY <<'EOF' /etc/frankenphp/shuttle-static-cache.caddy
+@shuttleAssetMapper {
+	path /assets/*
+	file /assets/manifest.json
+	path_regexp -[A-Za-z0-9_-]{7,}\.[A-Za-z0-9]+$
+}
+header @shuttleAssetMapper Cache-Control "public, max-age=31536000, immutable"
+@shuttleVite {
+	path /build/assets/*
+	file /build/manifest.json /build/.vite/manifest.json
+	path_regexp -[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$
+}
+header @shuttleVite Cache-Control "public, max-age=31536000, immutable"
+EOF
+ENV CADDY_SERVER_EXTRA_DIRECTIVES="import /etc/frankenphp/shuttle-static-cache.caddy"`
 
 // IsMode reports whether the given value is a supported build mode.
 func IsMode(mode string) bool {
@@ -188,7 +223,15 @@ COPY --from=extensions /tmp/php-extension-libs /usr/lib/
 ENV COMPOSER_ALLOW_SUPERUSER=1
 
 COPY --link composer.json composer.lock ./
-RUN composer install --prefer-dist --no-dev --no-autoloader --no-scripts --no-progress
+# Composer's download cache lives in a BuildKit cache mount, like Bun's and
+# uv's. Without it this layer started from an empty cache every time
+# composer.lock moved, so bumping one package downloaded all of them again.
+# The mount is not part of the layer: vendor/ and its digest are unchanged.
+# sharing=locked because two PHP images of one deploy build in parallel on the
+# same builder and Composer does not write its cache atomically. A run-scoped
+# builder loses the mount with the builder, which is where it stood before.
+RUN --mount=type=cache,target=/tmp/composer-cache,sharing=locked \
+    COMPOSER_CACHE_DIR=/tmp/composer-cache composer install --prefer-dist --no-dev --no-autoloader --no-scripts --no-progress
 
 # ── Build stage ───────────────────────────────────────────────
 FROM deps AS builder
@@ -278,6 +321,8 @@ printf '%s\n' \
     'expose_php=0' \
     > "$PHP_INI_DIR/conf.d/99-shuttle-production.ini"
 EOF
+
+` + phpHashedAssetCache + `
 
 COPY --from=extensions /usr/local/lib/php/extensions /usr/local/lib/php/extensions
 COPY --from=extensions /usr/local/etc/php/conf.d /usr/local/etc/php/conf.d
@@ -405,7 +450,7 @@ expose_php = 0
 `
 }
 
-// symfonyAssetParts mirrors laravelAssetParts. Symfony's builder already runs
+// symfonyAssetParts mirrors laravelAssetParts. Symfony's builder runs
 // asset-map:compile when importmap.php exists, which covers AssetMapper. This
 // stage covers the Encore/Vite case, where a Node build is required.
 func symfonyAssetParts(mode string, hasPackageJSON bool) (stage string, copyStep string) {
@@ -518,7 +563,15 @@ ENV COMPOSER_ALLOW_SUPERUSER=1
 RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 
 COPY --link composer.json composer.lock symfony.lock ./
-RUN composer install --no-cache --prefer-dist --no-dev --no-autoloader --no-scripts --no-progress
+# Composer's download cache lives in a BuildKit cache mount, like Bun's and
+# uv's. This line carried --no-cache since the first commit, so every move of
+# composer.lock downloaded all the packages again. The mount is not part of the
+# layer: vendor/ and its digest are unchanged. sharing=locked because two PHP
+# images of one deploy build in parallel on the same builder and Composer does
+# not write its cache atomically. A run-scoped builder loses the mount with the
+# builder, which is where it stood before.
+RUN --mount=type=cache,target=/tmp/composer-cache,sharing=locked \
+    COMPOSER_CACHE_DIR=/tmp/composer-cache composer install --prefer-dist --no-dev --no-autoloader --no-scripts --no-progress
 
 # ── Build stage ───────────────────────────────────────────────
 FROM deps AS builder
@@ -549,6 +602,18 @@ mkdir -p var/cache var/log
 # optional warmers and stay lazily built at runtime, which is why var/cache has
 # to remain writable there.
 bin/console cache:warmup --no-optional-warmers
+# AssetMapper serves assets through PHP only in debug mode. In prod it expects
+# public/assets to have been compiled, and nothing in this build did it: an
+# AssetMapper project shipped an image whose scripts and stylesheets answered
+# 404 unless it committed the compiled files. importmap.php is the file the
+# AssetMapper recipe adds, so its presence is the switch. importmap:install
+# comes first because assets/vendor is not committed and the compile step fails
+# on the packages it cannot find. Both run after the warmup so they boot the
+# container compiled above, and before the cache is parked below.
+if [ -f importmap.php ]; then
+    bin/console importmap:install
+    bin/console asset-map:compile
+fi
 # Park the warmed cache outside var/cache. That directory is a tmpfs at runtime
 # (see presetTmpfs: Symfony provably writes url_matching_routes.php, twig/,
 # translations/ and pools/ into it while serving), and the mount would hide
@@ -592,6 +657,8 @@ printf '%s\n' \
     'opcache.validate_timestamps=0' \
     > "$PHP_INI_DIR/conf.d/99-shuttle-production.ini"
 EOF
+
+` + phpHashedAssetCache + `
 
 COPY --from=extensions /usr/local/lib/php/extensions /usr/local/lib/php/extensions
 COPY --from=extensions /usr/local/etc/php/conf.d /usr/local/etc/php/conf.d
@@ -684,85 +751,5 @@ HEALTHCHECK --start-period=2s --interval=2s --timeout=2s --retries=5 \
 # the warm cache into the tmpfs before handing over to the server.
 ENTRYPOINT ["/usr/local/bin/shuttle-secrets-entrypoint"]
 CMD ["/usr/local/bin/shuttle-symfony-boot", "frankenphp", "run", "--config", "/etc/frankenphp/Caddyfile"]
-`
-}
-
-// SymfonyCaddyfile returns the production Caddyfile for generic Symfony apps.
-func SymfonyCaddyfile() string {
-	return `{
-    {$CADDY_GLOBAL_OPTIONS}
-
-    frankenphp {
-        {$FRANKENPHP_CONFIG}
-    }
-}
-
-{$SERVER_NAME:localhost} {
-    root /app/public
-    encode zstd br gzip
-
-    header {
-        X-Content-Type-Options    nosniff
-        X-Frame-Options           DENY
-        Referrer-Policy            strict-origin-when-cross-origin
-        ?Permissions-Policy       "browsing-topics=()"
-        -Server
-        -X-Powered-By
-    }
-
-    @phpRoute {
-        not file {path}
-    }
-    rewrite @phpRoute index.php
-
-	@frontController path index.php
-	# Generic Symfony projects do not necessarily require the optional
-	# runtime/frankenphp-symfony package. Serve regular PHP requests here;
-	# projects that deliberately install and lock that runtime may opt into
-	# worker mode in their own Caddyfile.
-	php @frontController
-
-    file_server {
-        hide *.php
-        hide .env*
-        hide .git*
-    }
-}
-`
-}
-
-// SymfonyBaseIni returns the shared PHP config (dev + prod).
-func SymfonyBaseIni() string {
-	return `; Security
-expose_php = 0
-
-; Timezone
-date.timezone = UTC
-
-; APCu
-apc.enable_cli = 1
-
-; Session
-session.use_strict_mode = 1
-
-; Performance
-zend.detect_unicode = 0
-realpath_cache_size = 4096K
-realpath_cache_ttl = 600
-
-; OPcache
-opcache.interned_strings_buffer = 16
-opcache.max_accelerated_files = 32531
-opcache.memory_consumption = 256
-opcache.enable_file_override = 1
-`
-}
-
-// SymfonyProdIni returns the production-only PHP config.
-func SymfonyProdIni() string {
-	return `; OPcache: production only
-opcache.preload_user = www-data
-opcache.preload = /app/config/preload.php
-opcache.validate_timestamps = 0
 `
 }

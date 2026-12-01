@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 func TestRecoveryPlanOutputIncludesConfirmationDigestAndActions(t *testing.T) {

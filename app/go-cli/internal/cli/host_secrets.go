@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 // hostSecretsResponseVersion is the format of the answer the root helper sends
@@ -52,6 +52,13 @@ type hostSecretsResponse struct {
 	App     string            `json:"app"`
 	Secrets map[string]string `json:"secrets"`
 	Missing []string          `json:"missing,omitempty"`
+	Bundles map[string]string `json:"bundles,omitempty"`
+}
+
+// envFileSecretKey is the synthetic secret name of one service's env file.
+func envFileSecretKey(service string) string {
+	replacer := strings.NewReplacer("-", "_", ".", "_")
+	return "ENVFILE_" + strings.ToUpper(replacer.Replace(service))
 }
 
 // hostSecretVersionFragment derives the version of a value from the value.
@@ -137,7 +144,7 @@ func parseHostSecretEnvFile(body []byte, keys []string) (map[string]string, []st
 
 // parseHostSecretsResponse re-validates the helper's answer before the client
 // turns it into object names.
-func parseHostSecretsResponse(app string, keys []string, body []byte) (secretManifest, error) {
+func parseHostSecretsResponse(app string, keys, optional []string, bundled map[string]bool, body []byte) (secretManifest, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	var decoded hostSecretsResponse
@@ -154,13 +161,26 @@ func parseHostSecretsResponse(app string, keys []string, body []byte) (secretMan
 	if decoded.App != app {
 		return secretManifest{}, errors.New("the root helper's host secret response names another application")
 	}
-	if len(decoded.Missing) > 0 {
-		return secretManifest{}, fmt.Errorf("secrets.items declares %s, which secrets.host.env_file on the VPS does not set; add them there, or drop them from secrets.items", strings.Join(decoded.Missing, ", "))
+	optionalSet := map[string]bool{}
+	for _, key := range optional {
+		optionalSet[key] = true
+	}
+	var stillMissing []string
+	for _, key := range decoded.Missing {
+		if !optionalSet[key] {
+			stillMissing = append(stillMissing, key)
+		}
+	}
+	if len(stillMissing) > 0 {
+		return secretManifest{}, fmt.Errorf("secrets.items declares %s, which secrets.host.env_file on the VPS does not set; add them there, or drop them from secrets.items", strings.Join(stillMissing, ", "))
 	}
 	manifest := secretManifest{Version: applicationSecretPayloadVersion, Secrets: map[string]secretManifestEntry{}}
 	for _, key := range keys {
 		fragment, ok := decoded.Secrets[key]
 		if !ok {
+			if optionalSet[key] || bundled[key] {
+				continue
+			}
 			return secretManifest{}, fmt.Errorf("the root helper published no version for secret %s", key)
 		}
 		name, err := swarmSecretObjectName(app, key, fragment)
@@ -168,6 +188,13 @@ func parseHostSecretsResponse(app string, keys []string, body []byte) (secretMan
 			return secretManifest{}, err
 		}
 		manifest.Secrets[key] = secretManifestEntry{Name: name, Version: fragment}
+	}
+	for service, fragment := range decoded.Bundles {
+		name, err := swarmSecretObjectName(app, envFileSecretKey(service), fragment)
+		if err != nil {
+			return secretManifest{}, err
+		}
+		manifest.Secrets[envFileSecretKey(service)] = secretManifestEntry{Name: name, Version: fragment}
 	}
 	return manifest, nil
 }
@@ -183,7 +210,8 @@ func publishHostApplicationSecrets(cfg *config.Config, client *ssh.Client, ident
 	if len(keys) == 0 {
 		return secretManifest{}, nil
 	}
-	plan, err := rootplan.NewHostSecretsAction(cfg.App, cfg.Secrets.Host.EnvFile, keys, identity.OperatorKeyFingerprint, identity.HostKeyFingerprint, time.Now(), 5*time.Minute)
+	bundles := hostSecretBundles(cfg)
+	plan, err := rootplan.NewHostSecretsActionWith(cfg.App, cfg.Secrets.Host.EnvFile, keys, cfg.HostSecretOptionalKeys(), bundles, identity.OperatorKeyFingerprint, identity.HostKeyFingerprint, time.Now(), 5*time.Minute)
 	if err == nil {
 		plan, err = bindOperationPlan(plan, operationID, "deploy", cfg.App)
 	}
@@ -206,7 +234,32 @@ func publishHostApplicationSecrets(cfg *config.Config, client *ssh.Client, ident
 	if err != nil {
 		return secretManifest{}, err
 	}
-	return parseHostSecretsResponse(cfg.App, keys, body)
+	bundled := map[string]bool{}
+	for _, bundle := range bundles {
+		for _, key := range bundle.Keys {
+			bundled[key] = true
+		}
+	}
+	return parseHostSecretsResponse(cfg.App, keys, cfg.HostSecretOptionalKeys(), bundled, body)
+}
+
+func hostSecretBundles(cfg *config.Config) []rootplan.HostSecretBundle {
+	grouped := cfg.EnvFileBundles()
+	if len(grouped) == 0 {
+		return nil
+	}
+	services := make([]string, 0, len(grouped))
+	for service := range grouped {
+		services = append(services, service)
+	}
+	sort.Strings(services)
+	bundles := make([]rootplan.HostSecretBundle, 0, len(services))
+	for _, service := range services {
+		keys := append([]string(nil), grouped[service]...)
+		sort.Strings(keys)
+		bundles = append(bundles, rootplan.HostSecretBundle{Service: service, Keys: keys})
+	}
+	return bundles
 }
 
 // hostSecretsResponseBody strips the trailing receipt every root operation
@@ -241,6 +294,14 @@ func dryRunHostSecretManifest(cfg *config.Config) (secretManifest, error) {
 			return secretManifest{}, err
 		}
 		manifest.Secrets[key] = secretManifestEntry{Name: name, Version: fragment}
+	}
+	for service := range cfg.EnvFileBundles() {
+		fragment := hostSecretVersionFragment("dry-run/" + cfg.App + "/envfile/" + service)
+		name, err := swarmSecretObjectName(cfg.App, envFileSecretKey(service), fragment)
+		if err != nil {
+			return secretManifest{}, err
+		}
+		manifest.Secrets[envFileSecretKey(service)] = secretManifestEntry{Name: name, Version: fragment}
 	}
 	return manifest, nil
 }

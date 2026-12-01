@@ -22,7 +22,7 @@ set -eu
 ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 PREFIX="${PREFIX:-$HOME/.local/bin}"
 TARGET="$PREFIX/shuttle"
-LDPKG="github.com/dev-toolings/deploy-shuttle/go-cli/internal/version"
+LDPKG="github.com/dev-toolings/shuttle/app/go-cli/internal/version"
 
 die() { printf 'install-local: %s\n' "$*" >&2; exit 1; }
 
@@ -36,10 +36,10 @@ LDFLAGS="-s -w -X ${LDPKG}.Version=${VERSION}"
 # Without the keyring the binary works but fails closed on `shuttle update`,
 # which is a trap worth naming rather than discovering months later.
 if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  KEY_ID="$(gh variable list --json name,value -q '.[]|select(.name=="DEPLOYSHUTTLE_RELEASE_KEY_ID")|.value' 2>/dev/null || true)"
-  PUBLIC_KEY="$(gh variable list --json name,value -q '.[]|select(.name=="DEPLOYSHUTTLE_RELEASE_PUBLIC_KEY")|.value' 2>/dev/null || true)"
-  TRUSTED_KEYS="$(gh variable list --json name,value -q '.[]|select(.name=="DEPLOYSHUTTLE_RELEASE_TRUSTED_KEYS")|.value' 2>/dev/null || true)"
-  REVOKED_KEY_IDS="$(gh variable list --json name,value -q '.[]|select(.name=="DEPLOYSHUTTLE_RELEASE_REVOKED_KEY_IDS")|.value' 2>/dev/null || true)"
+  KEY_ID="$(gh variable list --json name,value -q '.[]|select(.name=="SHUTTLE_RELEASE_KEY_ID")|.value' 2>/dev/null || true)"
+  PUBLIC_KEY="$(gh variable list --json name,value -q '.[]|select(.name=="SHUTTLE_RELEASE_PUBLIC_KEY")|.value' 2>/dev/null || true)"
+  TRUSTED_KEYS="$(gh variable list --json name,value -q '.[]|select(.name=="SHUTTLE_RELEASE_TRUSTED_KEYS")|.value' 2>/dev/null || true)"
+  REVOKED_KEY_IDS="$(gh variable list --json name,value -q '.[]|select(.name=="SHUTTLE_RELEASE_REVOKED_KEY_IDS")|.value' 2>/dev/null || true)"
   if [ -n "$KEY_ID" ] && [ -n "$PUBLIC_KEY" ] && [ -n "$TRUSTED_KEYS" ]; then
     ( cd "$ROOT/app/go-cli" && go run ./cmd/release-keyring-check "$TRUSTED_KEYS" "$KEY_ID" "$PUBLIC_KEY" ) \
       || die "release keyring is inconsistent; refusing to embed it"

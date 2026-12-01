@@ -9,10 +9,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/detect"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/skills"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/templates"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/detect"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/skills"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/templates"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -570,20 +570,6 @@ func newInitCommand() *cobra.Command {
 					return err
 				}
 				fmt.Println("✓ docker/opcache.ini created (OPcache production tuning)")
-			}
-			if stack.Preset == "symfony" {
-				os.MkdirAll("docker/conf.d", 0o755)
-				if err := os.WriteFile("docker/Caddyfile", []byte(templates.SymfonyCaddyfile()), 0o644); err != nil {
-					return err
-				}
-				if err := os.WriteFile("docker/conf.d/10-app.ini", []byte(templates.SymfonyBaseIni()), 0o644); err != nil {
-					return err
-				}
-				if err := os.WriteFile("docker/conf.d/20-app.prod.ini", []byte(templates.SymfonyProdIni()), 0o644); err != nil {
-					return err
-				}
-				fmt.Println("✓ docker/Caddyfile created (FrankenPHP PHP handler)")
-				fmt.Println("✓ docker/conf.d/*.ini created (OPcache + PHP production tuning)")
 			}
 
 			// --- docker-compose.yml ---

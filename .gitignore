@@ -5,6 +5,9 @@ dist/
 .shuttle-dev/
 *.enc
 !.env.example
+# Terraform variable files hold lab endpoints and addresses; only examples are versioned.
+*.tfvars
+!*.tfvars.example
 data/
 .claude/agent-memory/
 .shuttle/latest-report.json
@@ -16,8 +19,6 @@ data/
 app/go-cli/shuttle
 .claude/worktrees/
 shuttle
-deploy-shuttle
-app/go-cli/deploy-shuttle
 backups/
 
 # playwright mcp session artifacts

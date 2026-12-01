@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/release"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/version"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/release"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/version"
 )
 
 type failingBinaryFilesystem struct {
@@ -132,16 +132,16 @@ func TestTrustedReleaseKeyringRotationAndRevocation(t *testing.T) {
 // The parent test below uses it to prove that ldflags, not mutable in-process
 // package variables, carry an old/bridge/new release keyring.
 func TestEmbeddedReleaseTrustProbe(t *testing.T) {
-	if os.Getenv("DEPLOYSHUTTLE_TRUST_PROBE") == "" {
+	if os.Getenv("SHUTTLE_TRUST_PROBE") == "" {
 		return
 	}
 	allowInsecureUpdateForTests = true
 	defer func() { allowInsecureUpdateForTests = false }()
 	_, err := fetchManifest()
-	if os.Getenv("DEPLOYSHUTTLE_TRUST_PROBE_EXPECT") == "accept" && err != nil {
+	if os.Getenv("SHUTTLE_TRUST_PROBE_EXPECT") == "accept" && err != nil {
 		t.Fatalf("embedded client rejected expected manifest: %v", err)
 	}
-	if os.Getenv("DEPLOYSHUTTLE_TRUST_PROBE_EXPECT") == "reject" && err == nil {
+	if os.Getenv("SHUTTLE_TRUST_PROBE_EXPECT") == "reject" && err == nil {
 		t.Fatal("embedded client accepted manifest that must be rejected")
 	}
 }
@@ -190,11 +190,11 @@ func TestReleaseBuildKeyringBridgeAndRevocation(t *testing.T) {
 func runEmbeddedTrustProbe(t *testing.T, serverURL, trustedKeys, revoked, expected string) {
 	t.Helper()
 	moduleRoot := filepath.Clean(filepath.Join("..", ".."))
-	ldpkg := "github.com/dev-toolings/deploy-shuttle/go-cli/internal/version"
+	ldpkg := "github.com/dev-toolings/shuttle/app/go-cli/internal/version"
 	ldflags := fmt.Sprintf("-X %s.ReleaseTrustedKeys=%s -X %s.ReleaseRevokedKeyIDs=%s", ldpkg, trustedKeys, ldpkg, revoked)
 	cmd := exec.Command("go", "test", "./internal/cli", "-count=1", "-run", "^TestEmbeddedReleaseTrustProbe$", "-ldflags", ldflags)
 	cmd.Dir = moduleRoot
-	cmd.Env = append(os.Environ(), "DEPLOYSHUTTLE_TRUST_PROBE=1", "DEPLOYSHUTTLE_TRUST_PROBE_EXPECT="+expected, "SHUTTLE_SITE_URL="+serverURL)
+	cmd.Env = append(os.Environ(), "SHUTTLE_TRUST_PROBE=1", "SHUTTLE_TRUST_PROBE_EXPECT="+expected, "SHUTTLE_SITE_URL="+serverURL)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("embedded trust probe %s failed: %v\n%s", expected, err, output)
 	}

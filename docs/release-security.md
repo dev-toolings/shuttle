@@ -6,10 +6,10 @@ checksum sorted by asset name. Signed URLs are intentionally excluded: they are
 short-lived delivery URLs, and the updater accepts them only
 after signature verification and only from the configured site origin.
 
-The release job requires `DEPLOYSHUTTLE_RELEASE_SIGNING_KEY` (base64 Ed25519
-seed/private key), `DEPLOYSHUTTLE_RELEASE_PUBLIC_KEY` (base64 raw public key),
-`DEPLOYSHUTTLE_RELEASE_KEY_ID`, and
-`DEPLOYSHUTTLE_RELEASE_TRUSTED_KEYS` (comma-separated
+The release job requires `SHUTTLE_RELEASE_SIGNING_KEY` (base64 Ed25519
+seed/private key), `SHUTTLE_RELEASE_PUBLIC_KEY` (base64 raw public key),
+`SHUTTLE_RELEASE_KEY_ID`, and
+`SHUTTLE_RELEASE_TRUSTED_KEYS` (comma-separated
 `key-id=base64-public-key` entries). The keyring is validated before building:
 it has unique ids/keys and contains the active signing key with the matching
 public key. Missing or invalid material fails the release before upload. The
@@ -19,7 +19,7 @@ linker flags; the private key is never embedded.
 Rotation is a two-release bridge: first publish a client embedding both
 `old=...` and `new=...`, while manifests may still be signed by old; then sign
 the next manifest with new. A following client can embed only `new=...` and
-set `DEPLOYSHUTTLE_RELEASE_REVOKED_KEY_IDS=old`. A revoked id is rejected even
+set `SHUTTLE_RELEASE_REVOKED_KEY_IDS=old`. A revoked id is rejected even
 if it appears in a keyring. Existing pre-bridge clients cannot be remotely
 reconfigured safely, so an operator must retain the old signer until the bridge
 client is sufficiently deployed and follow the incident/recovery process for a

@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: stable
+          go-version-file: app/go-cli/go.mod
           cache-dependency-path: app/go-cli/go.sum
       - name: Format
         run: test -z "$(gofmt -l app/go-cli)"
@@ -40,7 +40,13 @@ jobs:
       # /usr/bin:/bin, so it cannot pass there. The build-runner files are
       # frozen read-only, so the macOS job skips that one test by name instead
       # of the test skipping itself. The Linux job still runs it.
+      # make ci sets SHUTTLE_CI_LOCAL and skips this pass: the race pass below
+      # runs the same tests, and locally the repetition is most of the wait
+      # (measured 2026-11-24: internal/cli took 183 s here, then 246 s under
+      # -race, of a 10 min run). The variable is never set on GitHub, where
+      # both passes still run.
       - name: Tests
+        if: env.SHUTTLE_CI_LOCAL != 'true'
         run: go test ${GO_TEST_SKIP:+-skip "$GO_TEST_SKIP"} ./...
         working-directory: app/go-cli
         env:
@@ -61,7 +67,7 @@ jobs:
       # The release contract runs build-go.sh against invalid signing inputs.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: stable
+          go-version-file: app/go-cli/go.mod
           cache-dependency-path: app/go-cli/go.sum
       # The shell contracts grep the repository with ripgrep, which the runner
       # image does not ship. Without it every rg-based contract exits 127.

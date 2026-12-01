@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/execx"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/execx"
 )
 
 type unavailableAdapter struct{}
@@ -43,6 +43,9 @@ func TestRunWithConfigProgressReportsEveryCheck(t *testing.T) {
 func TestConsoleWithColorAddsANSIOnlyWhenRequested(t *testing.T) {
 	report := Report{Target: "test", Profile: []string{"all"}, Score: 100, Level: "production-ready", Checks: []CheckResult{{Severity: High, Status: Passed, Title: "ok", Summary: "fine"}}}
 	plain := ConsoleWithOptions(report, false, false)
+	if !strings.HasPrefix(plain, "Shuttle Doctor Report\n\n") {
+		t.Fatalf("unexpected console heading: %q", strings.SplitN(plain, "\n", 2)[0])
+	}
 	if strings.Contains(plain, "\033[") {
 		t.Fatal("plain console output must not contain ANSI escapes")
 	}

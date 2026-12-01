@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 type fakeInfraResolver map[string]string

@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/output"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/output"
 	"gopkg.in/yaml.v3"
 )
 
@@ -300,9 +300,21 @@ func dockerfileBasesPinned(path string) bool {
 	if err != nil {
 		return false
 	}
+	bases := dockerfileBases(string(body))
+	for _, image := range bases {
+		if !strings.Contains(image, "@sha256:") {
+			return false
+		}
+	}
+	return len(bases) > 0
+}
+
+// dockerfileBases returns the image of every FROM that is not an earlier
+// stage, in file order.
+func dockerfileBases(body string) []string {
 	stages := map[string]bool{}
-	found := false
-	for _, line := range strings.Split(string(body), "\n") {
+	bases := []string{}
+	for _, line := range strings.Split(body, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 || !strings.EqualFold(fields[0], "FROM") {
 			continue
@@ -317,12 +329,9 @@ func dockerfileBasesPinned(path string) bool {
 		if stages[strings.ToLower(image)] {
 			continue
 		}
-		found = true
-		if !strings.Contains(image, "@sha256:") {
-			return false
-		}
+		bases = append(bases, image)
 	}
-	return found
+	return bases
 }
 
 func withoutArg(args []string, drop string) []string {

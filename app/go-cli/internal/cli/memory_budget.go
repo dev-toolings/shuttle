@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/output"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/output"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 // serviceMemoryLimit is one service of the stack about to be applied, with the

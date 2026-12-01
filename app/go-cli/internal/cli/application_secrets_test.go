@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/secrets"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/secrets"
 	"gopkg.in/yaml.v3"
 )
 
@@ -279,7 +279,7 @@ func TestParseApplicationSecretPayloadRefusesForeignAndReservedNames(t *testing.
 		{"wrong application", `{"version":1,"app":"other","secrets":{"demo_a_v1":"YQ=="}}`, "names another application"},
 		{"not base64", `{"version":1,"app":"demo","secrets":{"demo_a_v1":"not base64"}}`, "not valid base64"},
 		{"empty value", `{"version":1,"app":"demo","secrets":{"demo_a_v1":""}}`, "empty or oversized"},
-		{"no secrets", `{"version":1,"app":"demo","secrets":{}}`, "between 1 and 32 secrets"},
+		{"no secrets", `{"version":1,"app":"demo","secrets":{}}`, "between 1 and 64 secrets"},
 		{"unknown field", `{"version":1,"app":"demo","secrets":{"demo_a_v1":"YQ=="},"extra":1}`, "not valid JSON"},
 		{"two documents", `{"version":1,"app":"demo","secrets":{"demo_a_v1":"YQ=="}} {}`, "exactly one JSON document"},
 		{"unsupported version", `{"version":2,"app":"demo","secrets":{"demo_a_v1":"YQ=="}}`, "unsupported application secret payload version"},

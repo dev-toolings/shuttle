@@ -141,10 +141,16 @@ func (r RetentionConfig) RegistryCacheBytes() int64 {
 }
 
 type ReadinessConfig struct {
-	Preset          string   `yaml:"preset,omitempty" json:"preset,omitempty"`
-	HealthcheckPath string   `yaml:"healthcheck_path,omitempty" json:"healthcheck_path,omitempty"`
-	WorkerServices  []string `yaml:"worker_services,omitempty" json:"worker_services,omitempty"`
-	Ignore          []string `yaml:"ignore,omitempty" json:"ignore,omitempty"`
+	Preset          string `yaml:"preset,omitempty" json:"preset,omitempty"`
+	HealthcheckPath string `yaml:"healthcheck_path,omitempty" json:"healthcheck_path,omitempty"`
+	// ReadyPath is an HTTP path probed on the promoted primary task before
+	// the release is called healthy. It is distinct from the Docker
+	// HEALTHCHECK: a 2xx is required, and anything else rolls the stack
+	// back. It is allowed for public and internal applications. The probe
+	// runs on the VPS, so an internal service does not need a public URL.
+	ReadyPath      string   `yaml:"ready_path,omitempty" json:"ready_path,omitempty"`
+	WorkerServices []string `yaml:"worker_services,omitempty" json:"worker_services,omitempty"`
+	Ignore         []string `yaml:"ignore,omitempty" json:"ignore,omitempty"`
 }
 
 // Provision holds non-secret host runtime settings. The selected provisioning
@@ -366,6 +372,19 @@ type Deploy struct {
 	// Compose holds what only deploy.strategy: compose reads. A pointer, so a
 	// configuration that never mentions it is marshalled exactly as before.
 	Compose *ComposeDeploy `yaml:"compose,omitempty" json:"compose,omitempty"`
+	// PreDeploy runs once, on the image that is about to be promoted, before
+	// docker stack deploy. A non-zero exit cancels the promotion.
+	PreDeploy *PreDeploy `yaml:"pre_deploy,omitempty" json:"pre_deploy,omitempty"`
+}
+
+// PreDeploy is one bounded command on the new image. It is not a list of
+// shell hooks: the service names the network and the secrets, the command is
+// executed as-is, and timeout_seconds is the hard stop.
+type PreDeploy struct {
+	Service        string   `yaml:"service" json:"service"`
+	Command        []string `yaml:"command" json:"command"`
+	TimeoutSeconds int      `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	BackupBefore   bool     `yaml:"backup_before,omitempty" json:"backup_before,omitempty"`
 }
 
 // ComposeDeploy configures the strategy that deploys with `docker compose` as
@@ -525,6 +544,11 @@ type Service struct {
 	// start-first, each task replaced at once is a second copy of the service
 	// in memory, which the pre-deploy memory guard counts.
 	UpdateParallelism *int `yaml:"update_parallelism,omitempty" json:"update_parallelism,omitempty"`
+	// Secrets lists the secret keys this service mounts. It is an alternate
+	// spelling of secrets.items.<KEY>.services: both name the same binding,
+	// and a key listed here and also bound to a different service set is an
+	// error rather than a silent merge.
+	Secrets []string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 }
 
 // UpdateOrderStartFirst and UpdateOrderStopFirst are the two Swarm rolling
@@ -830,6 +854,10 @@ type SecretItem struct {
 	// questions: a configuration that says nothing keeps the mode it had.
 	UID *int `yaml:"uid,omitempty" json:"uid,omitempty"`
 	GID *int `yaml:"gid,omitempty" json:"gid,omitempty"`
+	// Optional means an absent or empty key in the host env file is not a
+	// failed deploy and is not mounted. It is only meaningful for
+	// secrets.backend: host. A required key that is missing still fails.
+	Optional bool `yaml:"optional,omitempty" json:"optional,omitempty"`
 }
 
 // Owner reports the account a mounted secret belongs to, and whether one was
@@ -1035,7 +1063,16 @@ func Load(path string, env string) (*Config, error) {
 		}
 	}
 	applyDefaults(cfg)
-	return cfg, validate(cfg)
+	if err := normalizeServiceSecrets(cfg); err != nil {
+		return nil, err
+	}
+	if err := validate(cfg); err != nil {
+		return nil, err
+	}
+	if err := rejectCollidingApp(path, cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 // FindDefault locates the project configuration, preferring config.json and
@@ -1688,6 +1725,15 @@ func validate(cfg *Config) error {
 	if err := validateSecretsHost(cfg); err != nil {
 		return err
 	}
+	if err := validateSecretModes(cfg); err != nil {
+		return err
+	}
+	if err := validateReadyPath(cfg); err != nil {
+		return err
+	}
+	if err := validatePreDeploy(cfg); err != nil {
+		return err
+	}
 	if len(cfg.Env.Secret) > 0 {
 		return errors.New("env.secret is no longer supported; declare scoped entries under secrets.items")
 	}
@@ -1698,7 +1744,11 @@ func validate(cfg *Config) error {
 		if err := validateSecretItems(cfg.Secrets.Items); err != nil {
 			return err
 		}
-		if count := len(cfg.Secrets.Items) - len(InfrastructureSecretKeys); count > MaxApplicationSecrets {
+		// Count what the host operation will carry, not the declared items minus
+		// every infrastructure key: subtracting the three whether or not they were
+		// declared let 35 application secrets load and pass the dry run, then the
+		// root helper refused them mid-deploy (rootplan.MaxHostSecretKeys).
+		if count := len(cfg.ApplicationSecretKeys()); count > MaxApplicationSecrets {
 			return fmt.Errorf("secrets.items declares %d application secrets, above the %d Shuttle carries", count, MaxApplicationSecrets)
 		}
 		for key, item := range cfg.Secrets.Items {
@@ -2192,7 +2242,7 @@ func ValidSecretKey(key string) bool { return secretKeyPattern.MatchString(key) 
 var InfrastructureSecretKeys = map[string]bool{"REDIS_PASSWORD": true, "RABBITMQ_PASSWORD": true, "POSTGRES_PASSWORD": true}
 
 // MaxApplicationSecrets bounds what one deploy carries to the host.
-const MaxApplicationSecrets = 32
+const MaxApplicationSecrets = 64
 
 // The accepted values of secrets.backend. They are constants rather than string
 // literals repeated at each reader because the choice is consulted in four
@@ -2349,8 +2399,8 @@ func validateApplicationSecretItem(key string, item SecretItem) error {
 	if len(key) > maxApplicationSecretNameLength {
 		return fmt.Errorf("secret %s has a name of %d characters, above the %d that fit in a derived Docker Secret name", key, len(key), maxApplicationSecretNameLength)
 	}
-	if item.ExposeMode() != "file" && item.ExposeMode() != "env" {
-		return fmt.Errorf("secret %s expose must be file or env, got %q", key, item.Expose)
+	if item.ExposeMode() != "file" && item.ExposeMode() != "env" && item.ExposeMode() != "env_file" {
+		return fmt.Errorf("secret %s expose must be file, env or env_file, got %q", key, item.Expose)
 	}
 	// Refused rather than clamped: an out-of-range account is a typo, and
 	// mounting the file for a different one than the operator wrote would be
@@ -2363,8 +2413,8 @@ func validateApplicationSecretItem(key string, item SecretItem) error {
 	if item.UID == nil && item.GID != nil {
 		return fmt.Errorf("secret %s declares gid without uid; declare both or neither", key)
 	}
-	if item.ExposeMode() == "env" && item.UID != nil {
-		return fmt.Errorf("secret %s is exposed as env, where file ownership means nothing; drop uid or expose it as a file", key)
+	if (item.ExposeMode() == "env" || item.ExposeMode() == "env_file") && item.UID != nil {
+		return fmt.Errorf("secret %s is exposed as %s, where file ownership means nothing; drop uid or expose it as a file", key, item.ExposeMode())
 	}
 	return nil
 }
@@ -2381,8 +2431,8 @@ func validateSecretItems(items map[string]SecretItem) error {
 		if len(item.Services) == 0 {
 			return fmt.Errorf("secret %s services must not be empty", key)
 		}
-		if item.ExposeMode() != "file" && item.ExposeMode() != "env" {
-			return fmt.Errorf("secret %s expose must be file or env, got %q", key, item.Expose)
+		if item.ExposeMode() != "file" && item.ExposeMode() != "env" && item.ExposeMode() != "env_file" {
+			return fmt.Errorf("secret %s expose must be file, env or env_file, got %q", key, item.Expose)
 		}
 		seen := map[string]bool{}
 		for _, service := range item.Services {

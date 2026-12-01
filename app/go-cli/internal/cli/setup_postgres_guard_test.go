@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 )
 
 // A host carrying only postgresql-client answers `command -v psql`, so guarding

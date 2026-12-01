@@ -9,8 +9,8 @@ import (
 	"regexp"
 	"strings"
 
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/operationwriters"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/operationwriters"
 )
 
 var helperMigrationWriterTemporarySuffix = regexp.MustCompile(`^[a-f0-9]{24}\.tmp$`)

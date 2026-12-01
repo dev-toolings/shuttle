@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 )
 
 // A helper that predates the mode field prints nothing (a later release) or only

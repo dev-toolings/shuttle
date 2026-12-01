@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/images"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/images"
 )
 
 type templateImage struct{ placeholder, repository, major, suffix string }
@@ -14,6 +14,7 @@ type templateImage struct{ placeholder, repository, major, suffix string }
 var templateImages = []templateImage{
 	{"__SHUTTLE_FRANKENPHP_IMAGE__", "dunglas/frankenphp", "1", "-php8.4"},
 	{"__SHUTTLE_BUN_IMAGE__", "oven/bun", "1", "-alpine"},
+	{"__SHUTTLE_COMPOSER_IMAGE__", "composer/composer", "2", "-bin"},
 	{"__SHUTTLE_NODE_IMAGE__", "node", "24", "-alpine"},
 	{"__SHUTTLE_PYTHON_IMAGE__", "python", "3", "-slim-trixie"},
 	{"__SHUTTLE_UV_IMAGE__", "ghcr.io/astral-sh/uv", "0", ""},

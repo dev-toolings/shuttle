@@ -18,7 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/version"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/version"
 )
 
 func TestRootHelperCandidateDowngradeRefused(t *testing.T) {

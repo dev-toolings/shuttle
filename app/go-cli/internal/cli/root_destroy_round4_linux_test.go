@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
 )
 
 func TestDestroyExitOneReconcilesOID(t *testing.T) {

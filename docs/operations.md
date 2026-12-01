@@ -524,13 +524,13 @@ sh scripts/e2e-vps.sh
 `0600`, and contains the exports below. The harness loads it automatically.
 
 ```sh
-export DEPLOYSHUTTLE_E2E_HOST='203.0.113.10'
-export DEPLOYSHUTTLE_E2E_DOMAIN='recette.example.com'
-export DEPLOYSHUTTLE_E2E_BINARY='/absolute/path/to/verified/shuttle'
+export SHUTTLE_E2E_HOST='203.0.113.10'
+export SHUTTLE_E2E_DOMAIN='recette.example.com'
+export SHUTTLE_E2E_BINARY='/absolute/path/to/verified/shuttle'
 # Required when the local CLI is not a compatible Linux helper:
-export DEPLOYSHUTTLE_E2E_HELPER_BINARY='/absolute/path/to/verified/shuttle-linux'
-export DEPLOYSHUTTLE_EXPECTED_HOST_KEY='SHA256:...from-provider-console...'
-export DEPLOYSHUTTLE_PUBLIC_KEY="$HOME/.ssh/id_ed25519.pub"
+export SHUTTLE_E2E_HELPER_BINARY='/absolute/path/to/verified/shuttle-linux'
+export SHUTTLE_E2E_EXPECTED_HOST_KEY='SHA256:...from-provider-console...'
+export SHUTTLE_E2E_PUBLIC_KEY="$HOME/.ssh/id_ed25519.pub"
 ```
 
 The harness has no default server, hostname or compilation step. Supply a
@@ -544,9 +544,9 @@ A release binary's successful run does not certify modified local sources.
 The warm-budget assertion is an acceptance requirement of this harness; the CLI
 itself warns, rather than failing, when a healthy deployment exceeds its budget.
 
-Never obtain `DEPLOYSHUTTLE_EXPECTED_HOST_KEY` from the same unauthenticated SSH
+Never obtain `SHUTTLE_E2E_EXPECTED_HOST_KEY` from the same unauthenticated SSH
 connection being tested. After a successful first setup, set
-`DEPLOYSHUTTLE_SKIP_SETUP=1` to repeat only the audit and deployment measurement.
+`SHUTTLE_E2E_SKIP_SETUP=1` to repeat only the audit and deployment measurement.
 
 ## Deploy
 

@@ -1,5 +1,92 @@
 # Shuttle: active changes
 
+## Les imports Go et les outils de recette utilisaient encore l'ancien nom
+
+- Le module Go correspond désormais à son chemin dans le dépôt public,
+  `github.com/dev-toolings/shuttle/app/go-cli`. Les scripts de release et
+  l'installation locale injectent les informations de version à ce même chemin.
+- La CI de publication utilise les variables `SHUTTLE_RELEASE_*`. Les essais
+  VPS utilisent `SHUTTLE_E2E_*` et les nouvelles preuves portent le schéma
+  `shuttle-vps-e2e/v2`.
+- Le format signé de `latest.json` reste compatible avec les versions de
+  `shuttle update` et les installateurs déjà publiés.
+
+## Le rapport console de doctor affichait encore l'ancien nom
+
+- Cause : le titre du rapport console était codé en dur.
+- Correction : `shuttle doctor` affiche « Shuttle Doctor Report ».
+- Compatibilité : ce changement touche uniquement le titre de la sortie console.
+
+## La sonde /ready appelait l'IP overlay depuis l'hôte (27-11-2026)
+
+- Cause : après la promotion preprod, la sonde ouvrait `http://10.0.5.125:8000/api/v1/ready` depuis l'hôte. Cette adresse d'overlay n'est pas routée, l'appel expirait, et l'opération passait en recovery alors que `https://backend-preprod.example.com/api/v1/ready` répondait déjà `{"status":"ready"}`.
+- Correction : la sonde fait `docker exec` dans la tâche et appelle `127.0.0.1` avec `Host: <stack>_<service>`.
+- Compatibilité : le helper de cette version est requis dès qu'un `readiness.ready_path` est déclaré.
+
+## Le pre-deploy ne voyait pas l'environnement du service (27-11-2026)
+
+- Cause : le job one-shot recevait les secrets et les réseaux, pas les variables du compose. `doctrine:migrations:migrate` s'arrêtait sur `CORE_STAGE is empty` avant toute promotion. La preprod est restée sur l'image précédente.
+- Correction : `deploy.pre_deploy` recopie l'environnement non secret du service (`--env`). Les secrets restent des fichiers montés.
+- Compatibilité : sans `deploy.pre_deploy`, rien ne change. Le helper doit être cette version pour appliquer les variables.
+
+## Le pre-deploy ne rejoignait pas les réseaux du service (27-11-2026)
+
+- Cause : le conteneur one-shot était attaché à `<app>_default`. Les stacks réelles nomment leurs réseaux (`caddy_network`, `internal`, …) et n'utilisent pas ce réseau-là, donc une migration n'atteignait pas la base.
+- Correction : `deploy.pre_deploy` attache chaque réseau du service déclaré. Un réseau externe garde son `name`, les autres deviennent `<app>_<clé>`.
+- Compatibilité : une configuration sans `deploy.pre_deploy` ne change pas. Le helper doit être celui de cette version pour appliquer plusieurs `--network`.
+
+## Les secrets, la sonde de promotion et le pre-deploy tenaient dans 32 clés et un conteneur déjà promu (27-11-2026)
+
+- Cause : un déploiement host ne portait que 32 secrets, une clé absente du fichier du VPS faisait échouer toute la promotion, `services.<name>.replicas` était ignoré au profit du compose, et rien ne sondait `/ready` ni ne lançait une migration sur l'image neuve avant `docker stack deploy`. Une application interne ne pouvait pas déclarer `deploy.availability_url`.
+- Correction : le plafond passe à 64 (`host-secrets-64`). `optional: true` n'échoue plus quand la clé est absente ou vide et ne la monte pas. `services.<name>.secrets` est normalisé vers `secrets.items`. `expose: env_file` publie un seul fichier `/run/secrets/shuttle.<service>.env` (`SHUTTLE_ENV_FILE`). `deploy --dry-run` affiche la matrice service → secrets. `readiness.ready_path` est sondé sur le VPS après convergence, pour `public` comme pour `internal`, et un non-2xx échoue la promotion. `deploy.pre_deploy` lance la commande sur le digest neuf avant le stack deploy. `services.<name>.replicas` est appliqué et une divergence avec le compose est refusée. Deux `config*.json` du même répertoire qui réutilisent le même `app` sur le même hôte avec un domaine différent sont refusés.
+- Compatibilité : une configuration qui n'utilise aucun de ces champs se déploie comme avant. Les nouvelles actions exigent un helper à jour (`shuttle helper update`). Le service publié reste à 1 réplique.
+
+## Les Dockerfile PHP installaient vendor/ avec un Composer flottant (26-11-2026)
+
+- Cause : `shuttle init` épinglait par digest chaque image de base des presets, sauf `composer/composer:2-bin` dans les Dockerfile Laravel et Symfony (`internal/templates/docker.go`). Le Composer qui installe le `vendor/` de production changeait donc sans trace d'un build à l'autre. `doctor --outdated` ne pouvait pas non plus le comparer.
+- Correction : `init` résout cette image comme les autres, sur la dernière version stable de la majeure 2 en variante `-bin`, et écrit `composer/composer:<version>-bin@sha256:<digest>`. `--image composer/composer:<tag>@sha256:<digest>` fournit une identité explicite.
+- Mesuré : Docker Hub publie la ligne `2.x.y-bin` (dernière au 26-11-2026 : `2.11.3-bin`).
+- Compatibilité : seuls les Dockerfile générés à partir de maintenant changent. En `deploy.strategy: compose`, le build de ces presets garde `--pull`, parce que leur runtime reste désigné par `FROM ${SHUTTLE_PHP_RUNTIME}`, que la détection des bases épinglées ne développe pas. Un Dockerfile existant reste tel quel ; `init --force` le régénère avec l'image épinglée. Une image non joignable fait échouer la génération en la nommant, comme pour les autres bases.
+
+## Rien ne signalait qu'une image de base ou d'infrastructure avait une version plus récente (26-11-2026)
+
+- Cause : `setup` et `deploy` re-résolvent l'infrastructure (Redis, RabbitMQ, Caddy, registre) seulement quand ils tournent. Les images de base que `init` épingle dans le Dockerfile ne sont jamais relues : une image `node:24-alpine` reconstruite avec un correctif de sécurité restait hors de la production tant que personne ne modifiait la ligne `FROM` à la main. Aucune commande ne disait ce qu'une nouvelle résolution changerait.
+- Correction : `shuttle doctor --outdated` (`--format json` pour un script) compare, sans rien modifier, Shuttle à sa dernière release publiée, chaque `FROM` des Dockerfiles déclarés dans `config.json` à la dernière version de sa ligne (même majeure, même variante), et l'infrastructure lue par l'audit signé du VPS au digest actuel de son tag. Chaque ligne donne la commande qui applique la mise à jour. Un `FROM ${SHUTTLE_PHP_RUNTIME}` est lu à travers son `ARG` global ou `build.args` : sans cela, l'image principale des presets Laravel et Symfony restait invisible. Une ligne en retard ne fait pas échouer la commande, comme le scan CVE. Une recherche qui n'a pas pu se faire la fait échouer, parce qu'une absence de réponse n'est pas une preuve d'être à jour.
+- Mesuré : sur un projet Laravel généré par `init`, FrankenPHP 1.14.0 est lu à travers son `ARG` et sort `current`. Sur le fixture `tmp/apps/laravel-demo`, `oven/bun:1.2.20-alpine` sort `outdated`, 1.4.5 étant disponible sur Docker Hub.
+- Compatibilité : nouvelle option, désactivée par défaut. `doctor`, `setup` et `deploy` ne changent pas. Aucun changement de majeure n'est proposé, et un digest écrit dans `config.json` reste tel quel.
+
+## shuttle init écrivait pour Symfony trois fichiers que l'image n'utilisait jamais (24-11-2026)
+
+- Cause : `shuttle init` créait `docker/Caddyfile`, `docker/conf.d/10-app.ini` et `docker/conf.d/20-app.prod.ini` pour le preset Symfony. Aucune étape du Dockerfile généré ne les copie : l'image démarre avec le `/etc/frankenphp/Caddyfile` de FrankenPHP et écrit elle-même `99-shuttle-production.ini`. Les modifier ne changeait rien en production, ce qui a fait chercher un en-tête au mauvais endroit.
+- Correction : `shuttle init` ne les écrit plus, et `SymfonyCaddyfile`, `SymfonyBaseIni` et `SymfonyProdIni` sont supprimées.
+- Compatibilité : aucune image ne change, ces fichiers n'y entraient pas. Ceux déjà présents dans un projet restent en place et peuvent être supprimés. `docker/opcache.ini`, écrit pour Laravel, est dans le même cas et n'est pas traité ici.
+
+## Une image Symfony avec AssetMapper ne contenait aucun asset compilé (24-11-2026)
+
+- Cause : en production, AssetMapper ne sert plus les assets par PHP et attend `public/assets` compilé. Le commentaire de `symfonyAssetParts` annonçait que le builder lançait `asset-map:compile` quand `importmap.php` existe, mais aucune étape du Dockerfile généré ne le faisait. Un projet AssetMapper devait commiter ses fichiers compilés, sinon ses scripts et ses feuilles de style répondaient 404.
+- Correction : l'étape `builder` lance `bin/console importmap:install` puis `bin/console asset-map:compile` quand `importmap.php` est présent, après le `cache:warmup` dont ils utilisent le conteneur et avant le déplacement de `var/cache`. `importmap:install` passe en premier parce que `assets/vendor` n'est pas commité.
+- Mesuré : sur un projet `symfony/skeleton` + `webapp` neuf, avec le Dockerfile de `shuttle init` et FrankenPHP 1.14.0, le build réussit et affiche « Compiled 12 assets », « Manifest written to public/assets/manifest.json ». Le conteneur, lancé en lecture seule, sans capacités et en uid 33, sert `/assets/app-TNXHCQF.js` en 200.
+- Compatibilité : sans `importmap.php` le build est identique. Avec, le build télécharge les paquets de l'importmap et échoue si la compilation échoue, au lieu de livrer une image sans assets. Un projet déjà initialisé doit régénérer son `Dockerfile`.
+
+## Les images PHP retéléchargeaient tous les paquets Composer et ne laissaient aucun asset en cache navigateur (24-11-2026)
+
+- Cause : l'étape `deps` des Dockerfile générés lançait `composer install` sans cache de téléchargement (avec `--no-cache` pour Symfony, depuis le premier commit), alors que Bun et uv ont un montage de cache BuildKit. Chaque changement de `composer.lock` retéléchargeait donc tous les paquets. Côté réponses, aucun `Cache-Control` n'était posé sur les fichiers statiques : le navigateur revalidait chaque script et chaque feuille de style à chaque visite. Le `docker/Caddyfile` écrit par `shuttle init` pour Symfony n'est copié par aucune étape, l'image démarre avec le `/etc/frankenphp/Caddyfile` de FrankenPHP (lu dans `dunglas/frankenphp:1.13.4-php8.4`).
+- Correction : `composer install` utilise `--mount=type=cache,target=/tmp/composer-cache,sharing=locked` avec `COMPOSER_CACHE_DIR`. L'étape `prod` de Laravel et de Symfony écrit `/etc/frankenphp/shuttle-static-cache.caddy` et le branche par `CADDY_SERVER_EXTRA_DIRECTIVES`, la variable que ce Caddyfile développe dans son bloc de site. L'en-tête `Cache-Control: public, max-age=31536000, immutable` n'est envoyé que si trois conditions sont réunies : chemin `/assets/*` (AssetMapper) ou `/build/assets/*` (Vite), manifeste du compilateur présent, nom de fichier terminé par un hash. Un an « immutable » ne se reprend pas par un déploiement, d'où ces trois gardes.
+- Mesuré : dans un conteneur `dunglas/frankenphp:1.13.4-php8.4` avec le fragment, `/assets/app-BsdTrfr.js` et `/build/assets/app-BRBmoGS9.js` reçoivent l'en-tête ; `/assets/plain.css`, `/assets/manifest.json`, `/build/assets/logo.svg`, `/build/app.js` et la page PHP ne le reçoivent pas ; sans manifeste, aucun fichier ne le reçoit. Sur un projet `symfony/skeleton` + `webapp` réel, après un changement de `composer.lock`, l'étape `composer install` passe de 96 téléchargements à 0 (4,7 s à 2,1 s sur une liaison rapide), et l'image construite envoie l'en-tête sur ses deux scripts hachés, pas sur ses trois fichiers JSON.
+- Compatibilité : `vendor/` et le digest de sa couche ne changent pas, le montage n'entre pas dans l'image. Un builder jetable perd le montage avec lui, comme avant. Les assets Encore gardent le comportement précédent, leur hachage dépendant du projet. Un projet qui définit lui-même `CADDY_SERVER_EXTRA_DIRECTIVES` remplace la valeur de l'image. Un projet déjà initialisé doit régénérer son `Dockerfile` pour en profiter.
+
+## Les binaires compilés avec Go 1.27.3 embarquaient la vulnérabilité GO-2026-6859 (16-11-2026)
+
+- Cause : la toolchain `go1.27.3` porte GO-2026-6859 dans `net/http` (plantage du serveur HTTP/1, course sur les en-têtes de `MaxBytesReader`), corrigée en `go1.27.4`. `govulncheck` la juge atteignable par les chemins client HTTP : webhooks (`internal/monitoring/alerts.go`), export S3 des sauvegardes (`internal/backup/cloud.go`) et `shuttle update` (`internal/cli/update.go`), avec 34 traces. Elle est passée inaperçue parce que les jobs GitHub Actions ne démarrent plus depuis le 8 novembre 2026 environ (facturation du compte), alors que seule la porte de release locale (`scripts/release.sh`) lance `govulncheck`.
+- Correction : `app/go-cli/go.mod` déclare `toolchain go1.27.4`. `scripts/ci-local.sh` lit cette version pour choisir l'image Go, et les workflows utilisent `stable`.
+- Compatibilité : aucun changement de configuration, de protocole ni de comportement.
+
+## Le plan à blanc acceptait 35 secrets que le helper refuse au-delà de 32 (08-11-2026)
+
+- Cause : la validation de `config.json` comptait les secrets applicatifs en retirant toujours les trois clés d'infrastructure (`REDIS_PASSWORD`, `RABBITMQ_PASSWORD`, `POSTGRES_PASSWORD`), même non déclarées. Une configuration de 35 secrets `host` (une application) chargeait et passait `deploy --dry-run`, puis le helper la refusait en plein déploiement (`host secrets operation must name between 1 and 32 keys`), avec une opération à récupérer.
+- Correction : le plafond compte exactement les clés que l'opération transporte (`ApplicationSecretKeys`), comme le helper. Une configuration au-delà de 32 est refusée au chargement, avec le nombre de secrets.
+- Compatibilité : plafond et protocole signé inchangés. Seules les configurations que le helper refusait déjà sont maintenant refusées plus tôt.
+
 ## Doctor échouait sans expliquer le chemin de readiness manquant (07-11-2026)
 
 - Cause : pour une application publique sans bloc `readiness`, le plan d'audit refusait le chemin vide avec une erreur obscure.

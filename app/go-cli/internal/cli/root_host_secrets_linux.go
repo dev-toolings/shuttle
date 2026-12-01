@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 )
 
 // applyRootHostSecrets publishes, as Docker Secrets, the declared keys read from
@@ -43,10 +43,32 @@ func applyRootHostSecrets(plan rootplan.Plan, out io.Writer) error {
 			return err
 		}
 		found, missing := parseHostSecretEnvFile(body, plan.HostSecrets.Keys)
+		optional := map[string]bool{}
+		for _, key := range plan.HostSecrets.Optional {
+			optional[key] = true
+		}
+		if len(optional) > 0 {
+			kept := missing[:0]
+			for _, key := range missing {
+				if !optional[key] {
+					kept = append(kept, key)
+				}
+			}
+			missing = kept
+		}
+		bundled := map[string]bool{}
+		for _, bundle := range plan.HostSecrets.Bundles {
+			for _, key := range bundle.Keys {
+				bundled[key] = true
+			}
+		}
 		versions := map[string]string{}
 		names := make([]string, 0, len(found))
 		byName := map[string][]byte{}
 		for key, value := range found {
+			if bundled[key] {
+				continue
+			}
 			fragment := hostSecretVersionFragment(value)
 			name, err := swarmSecretObjectName(app, key, fragment)
 			if err != nil {
@@ -76,7 +98,36 @@ func applyRootHostSecrets(plan rootplan.Plan, out io.Writer) error {
 				return fmt.Errorf("create host secret %s: %s", name, strings.TrimSpace(string(output)))
 			}
 		}
-		answer, err := json.Marshal(hostSecretsResponse{Version: hostSecretsResponseVersion, App: app, Secrets: versions, Missing: missing})
+		bundleVersions := map[string]string{}
+		for _, bundle := range plan.HostSecrets.Bundles {
+			var body strings.Builder
+			for _, key := range bundle.Keys {
+				value, ok := found[key]
+				if !ok {
+					continue
+				}
+				fmt.Fprintf(&body, "%s=%s\n", key, value)
+			}
+			if body.Len() == 0 {
+				continue
+			}
+			fragment := hostSecretVersionFragment(body.String())
+			name, err := swarmSecretObjectName(app, envFileSecretKey(bundle.Service), fragment)
+			if err != nil {
+				return err
+			}
+			if exec.Command("/usr/bin/docker", "secret", "inspect", name).Run() != nil {
+				command := exec.Command("/usr/bin/docker", "secret", "create", "--label", shuttleOwnerLabel+"="+app, name, "-")
+				command.Stdin = strings.NewReader(body.String())
+				command.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+				output, err := command.CombinedOutput()
+				if err != nil {
+					return fmt.Errorf("create host env file for %s: %s", bundle.Service, strings.TrimSpace(string(output)))
+				}
+			}
+			bundleVersions[bundle.Service] = fragment
+		}
+		answer, err := json.Marshal(hostSecretsResponse{Version: hostSecretsResponseVersion, App: app, Secrets: versions, Missing: missing, Bundles: bundleVersions})
 		if err != nil {
 			return fmt.Errorf("encode host secret response")
 		}

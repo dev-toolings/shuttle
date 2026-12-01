@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/release"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/version"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/release"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/version"
 	"github.com/spf13/cobra"
 )
 

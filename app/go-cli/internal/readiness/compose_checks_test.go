@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/execx"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/execx"
 )
 
 func TestLoadComposeReturnsBodyWhenFound(t *testing.T) {

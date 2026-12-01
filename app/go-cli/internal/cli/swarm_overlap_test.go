@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 // overlapTrace is the ordered record of what the steps of an overlapped build

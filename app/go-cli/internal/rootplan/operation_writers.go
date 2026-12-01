@@ -4,7 +4,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/operationwriters"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/operationwriters"
 )
 
 // OperationWriters carries one explicit writer inventory transition. The

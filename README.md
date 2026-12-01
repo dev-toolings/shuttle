@@ -256,3 +256,5 @@ et l’export optionnel AWS S3/Cloudflare R2 sont décrits dans
 utilisent les dernières versions stables et leurs digests exacts. Trivy est
 facultatif, via `doctor --scan-images`, et ses résultats ne bloquent pas ces
 opérations ; voir [la politique des versions et CVE](docs/image-security.md).
+`doctor --outdated` liste, sans rien modifier, les versions plus récentes de
+Shuttle, des images de base du Dockerfile et de l'infrastructure du VPS.

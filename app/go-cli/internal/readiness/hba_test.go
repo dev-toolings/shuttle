@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/execx"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/execx"
 )
 
 func TestPostgresHBAViolationsAcceptsPrivateRanges(t *testing.T) {
@@ -113,7 +113,7 @@ func TestDockerRunningAsRootUsesResolvedUser(t *testing.T) {
 		"search-demo_postgres\troot\n" +
 		"search-demo_web\tnextjs\n" +
 		"sample-app_web\tnode\n" +
-		"deployshuttle_web\t1000:1000\n"
+		"shuttle_web\t1000:1000\n"
 	adapter := scriptedAdapter{respond: func(string) execx.Result {
 		return execx.Result{ExitCode: 0, Stdout: output}
 	}}
@@ -129,7 +129,7 @@ func TestDockerRunningAsRootUsesResolvedUser(t *testing.T) {
 		t.Fatalf("expected exactly the 2 root workloads, got %v", workloads)
 	}
 	for _, name := range workloads {
-		if name == "search-demo_web" || name == "sample-app_web" || name == "deployshuttle_web" {
+		if name == "search-demo_web" || name == "sample-app_web" || name == "shuttle_web" {
 			t.Fatalf("workload %q runs as a non-root user and must not be reported", name)
 		}
 	}
@@ -185,7 +185,7 @@ func TestResolveImageUserPipelineRunsAgainstStubbedDocker(t *testing.T) {
 	}
 	rows := "caddy_caddy||caddy:2.10.2\n" +
 		"search-demo_web||127.0.0.1:5080/search-demo-web:latest@sha256:abc\n" +
-		"deployshuttle_web|1000:1000|deployshuttle-web:tag\n"
+		"shuttle_web|1000:1000|shuttle-web:tag\n"
 	command := "printf '%s' " + shellSingleQuote(rows) + " | " + resolveImageUserPipeline
 	cmd := exec.Command("sh", "-c", command)
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
@@ -193,7 +193,7 @@ func TestResolveImageUserPipelineRunsAgainstStubbedDocker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pipeline failed: %v: %s", err, output)
 	}
-	want := "caddy_caddy\t\nsearch-demo_web\tnextjs\ndeployshuttle_web\t1000:1000\n"
+	want := "caddy_caddy\t\nsearch-demo_web\tnextjs\nshuttle_web\t1000:1000\n"
 	if string(output) != want {
 		t.Fatalf("pipeline output\n got: %q\nwant: %q", output, want)
 	}

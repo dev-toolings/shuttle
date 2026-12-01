@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/output"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/output"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 	"github.com/spf13/cobra"
 )
 
@@ -330,6 +330,22 @@ func NewRootHelperCommand() *cobra.Command {
 				return errors.New("secrets payload does not match the signed digest")
 			}
 			err = applyRootSecrets(plan, payload)
+		case "ready-probe":
+			if len(payload) != 0 {
+				return errors.New("ready probe does not accept a payload")
+			}
+			if plan.ReadyProbe == nil {
+				return errors.New("ready probe operation is incomplete")
+			}
+			err = applyRootReadyProbe(plan)
+		case "pre-deploy-run":
+			if len(payload) != 0 {
+				return errors.New("pre-deploy does not accept a payload")
+			}
+			if plan.PreDeploy == nil {
+				return errors.New("pre-deploy operation is incomplete")
+			}
+			err = applyRootPreDeploy(plan)
 		case "secrets-host":
 			if len(payload) != 0 {
 				return errors.New("host secrets does not accept a payload")

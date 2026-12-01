@@ -3,7 +3,7 @@ package cli
 import (
 	"strings"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 )
 
 const caddyImageDefault = "caddy:2"

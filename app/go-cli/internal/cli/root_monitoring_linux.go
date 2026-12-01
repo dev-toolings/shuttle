@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/monitoring"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/monitoring"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 )
 
 const rootMonitoringConfigDir = "/etc/shuttle/monitoring"

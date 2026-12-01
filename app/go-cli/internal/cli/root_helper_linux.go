@@ -29,12 +29,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/execx"
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/readiness"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/version"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/execx"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/readiness"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/version"
 	gossh "golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
 )

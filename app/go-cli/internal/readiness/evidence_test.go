@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/execx"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/execx"
 )
 
 func TestUnavailableCollectionNeverPasses(t *testing.T) {

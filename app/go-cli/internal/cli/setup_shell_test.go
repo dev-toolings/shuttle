@@ -4,14 +4,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 )
 
 func TestSetupShellProgramsParse(t *testing.T) {

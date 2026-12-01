@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/backuplifecycle"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/backuplifecycle"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 func backupMonitoringExpectsRemote(cfg *config.Config) bool {

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -701,6 +701,10 @@ func TestEdgeReconvergeProgramRollsBack(t *testing.T) {
 		{name: "healthy update", updateState: "completed", ownerConfig: "0:0", ownerData: "1234:5678", checkOwnership: true, wantCheckpoint: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Each case runs the program in its own directory with its own
+			// fake commands, and six of them fork through a whole recovery
+			// loop (25 s in sequence, measured 2026-11-24).
+			t.Parallel()
 			dir := t.TempDir()
 			program := setupCaddyReconvergeCommand("caddy:2", []string{"example.com"})
 			program = strings.ReplaceAll(program, "/tmp/", filepath.Join(dir, "tmp")+"/")

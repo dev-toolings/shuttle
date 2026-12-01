@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 func signedHelperMigrationFinalizer(client *shuttlessh.Client, identity trustedHostIdentity, request helperMigrationFinalizeRequest) error {

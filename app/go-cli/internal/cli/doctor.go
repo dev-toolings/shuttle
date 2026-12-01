@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/readiness"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/readiness"
 	"github.com/spf13/cobra"
 )
 
@@ -23,6 +23,7 @@ func newDoctorCommand() *cobra.Command {
 	var strict bool
 	var showSkipped bool
 	var scanImages bool
+	var outdated bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Run a VPS production readiness audit",
@@ -46,8 +47,16 @@ func newDoctorCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if scanImages && outdated {
+				return errors.New("--scan-images and --outdated are separate diagnostics; run them one at a time")
+			}
 			if scanImages {
 				return scanDoctorImages(resolved, readRetainedInfrastructureImages)
+			}
+			if outdated {
+				// An unanswered lookup is a result, not a usage mistake.
+				cmd.SilenceUsage = true
+				return runDoctorOutdated(resolved, format, readRetainedInfrastructureImages, fetchLatestVersionQuiet)
 			}
 			group, host, err := singleVPS(resolved)
 			if err != nil {
@@ -105,6 +114,7 @@ func newDoctorCommand() *cobra.Command {
 	cmd.Flags().StringVar(&outputPath, "output", "", "write doctor JSON report to a file")
 	cmd.Flags().BoolVar(&strict, "strict", false, "exit with code 1 when any applicable check fails, lacks evidence, or has an exception")
 	cmd.Flags().BoolVar(&scanImages, "scan-images", false, "run optional infrastructure CVE diagnostics with Trivy, without changing the VPS")
+	cmd.Flags().BoolVar(&outdated, "outdated", false, "report newer Shuttle, Dockerfile base image and VPS infrastructure releases in the same major, without changing anything")
 	cmd.Flags().BoolVar(&showSkipped, "show-skipped", false, "show checks with no evidence or an inapplicable target")
 	return cmd
 }

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
 )
 
 func TestRebootJournalAndPostconditions(t *testing.T) {

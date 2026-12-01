@@ -8,8 +8,8 @@ import (
 	"errors"
 	"time"
 
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 )
 
 func controlRootOperation(ctx context.Context, plan rootplan.Plan) ([]byte, error) {

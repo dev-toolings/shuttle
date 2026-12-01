@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/skills"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/skills"
 	"github.com/spf13/cobra"
 )
 

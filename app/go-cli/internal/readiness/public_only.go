@@ -3,7 +3,7 @@ package readiness
 import (
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/execx"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/execx"
 )
 
 // RunPublicOnly evaluates the checks that need nothing from the host: the

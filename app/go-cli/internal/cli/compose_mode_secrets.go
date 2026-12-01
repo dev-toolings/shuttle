@@ -3,7 +3,7 @@ package cli
 import (
 	"strings"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/shell"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/shell"
 )
 
 // composeSecretsScript is the program the deploy account runs on the host to

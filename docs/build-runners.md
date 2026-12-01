@@ -1,6 +1,6 @@
 # Build runners
 
-DeployShuttle builds locally when `build.runner` is absent. This preserves the
+Shuttle builds locally when `build.runner` is absent. This preserves the
 existing Buildx arguments, the local builder name, the local cache behavior and
 the SSH tunnel used for the production registry.
 
@@ -14,7 +14,7 @@ BuildKit release and prints its tag and digest. Existing builders keep their
 pinned image and cache across deployments. Removing the builder definition and
 then deploying creates a new builder using the current release; this can also
 remove the builder cache. Registry lookup failure stops creation.
-Before a stored builder is reused, DeployShuttle parses the complete Buildx
+Before a stored builder is reused, Shuttle parses the complete Buildx
 node list and requires exactly one node with the expected SSH endpoint,
 `docker-container` driver, `network=host` option and pinned image. Local socket,
 context and stale or additional node identities are refused before the builder
@@ -39,12 +39,12 @@ build:
 
 `host_key` is the ED25519 fingerprint of the build guest. Obtain it through a
 trusted exact SSH handshake and verify it out of band before saving it in the
-configuration. DeployShuttle refuses SSH configuration rewrites of the declared
+configuration. Shuttle refuses SSH configuration rewrites of the declared
 user or port, then freezes any resolved runner hostname before Docker starts.
 
-`identity_file` is a private key path on the machine running DeployShuttle. It
+`identity_file` is a private key path on the machine running Shuttle. It
 is used only for the builder connection. `registry_identity_file` is a private
-key path already present on the build guest. DeployShuttle never reads it,
+key path already present on the build guest. Shuttle never reads it,
 copies it, logs it or forwards the deploy account's agent to the guest.
 
 The runner must be a different host from the configured production VPS. The
@@ -91,7 +91,7 @@ cache identities include the runner, target and application tuple.
 
 ## Build and cache behavior
 
-DeployShuttle stops the app-scoped remote BuildKit daemon before connecting to
+Shuttle stops the app-scoped remote BuildKit daemon before connecting to
 production, starts or bootstraps it before a build, and stops it on success,
 failure and operator signals. The Docker builder definition and its cache volume
 survive between runs. Remote builds use `--push` and never use `--load`, so

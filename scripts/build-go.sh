@@ -27,19 +27,19 @@ if [ "${SHUTTLE_RELEASE_REQUIRE_SIGNATURE:-}" = "1" ]; then
   fi
 fi
 
-LDPKG="github.com/dev-toolings/deploy-shuttle/go-cli/internal/version"
+LDPKG="github.com/dev-toolings/shuttle/app/go-cli/internal/version"
 LDFLAGS="-s -w -X ${LDPKG}.Version=${VERSION}"
 
 # CI release jobs must provide both halves of the public/private signing
 # configuration. Local development builds remain possible, but unsigned
 # artefacts are never accepted by a release job.
 if [ "${SHUTTLE_RELEASE_REQUIRE_SIGNATURE:-}" = "1" ]; then
-  : "${DEPLOYSHUTTLE_RELEASE_KEY_ID:?missing release key id}"
-  : "${DEPLOYSHUTTLE_RELEASE_PUBLIC_KEY:?missing release public key}"
-  : "${DEPLOYSHUTTLE_RELEASE_SIGNING_KEY:?missing release signing key}"
-  : "${DEPLOYSHUTTLE_RELEASE_TRUSTED_KEYS:?missing trusted release keyring}"
-  go run ./cmd/release-keyring-check "$DEPLOYSHUTTLE_RELEASE_TRUSTED_KEYS" "$DEPLOYSHUTTLE_RELEASE_KEY_ID" "$DEPLOYSHUTTLE_RELEASE_PUBLIC_KEY"
-	LDFLAGS="$LDFLAGS -X ${LDPKG}.ReleaseKeyID=${DEPLOYSHUTTLE_RELEASE_KEY_ID} -X ${LDPKG}.ReleasePublicKey=${DEPLOYSHUTTLE_RELEASE_PUBLIC_KEY} -X ${LDPKG}.ReleaseTrustedKeys=${DEPLOYSHUTTLE_RELEASE_TRUSTED_KEYS} -X ${LDPKG}.ReleaseRevokedKeyIDs=${DEPLOYSHUTTLE_RELEASE_REVOKED_KEY_IDS:-}"
+  : "${SHUTTLE_RELEASE_KEY_ID:?missing release key id}"
+  : "${SHUTTLE_RELEASE_PUBLIC_KEY:?missing release public key}"
+  : "${SHUTTLE_RELEASE_SIGNING_KEY:?missing release signing key}"
+  : "${SHUTTLE_RELEASE_TRUSTED_KEYS:?missing trusted release keyring}"
+  go run ./cmd/release-keyring-check "$SHUTTLE_RELEASE_TRUSTED_KEYS" "$SHUTTLE_RELEASE_KEY_ID" "$SHUTTLE_RELEASE_PUBLIC_KEY"
+	LDFLAGS="$LDFLAGS -X ${LDPKG}.ReleaseKeyID=${SHUTTLE_RELEASE_KEY_ID} -X ${LDPKG}.ReleasePublicKey=${SHUTTLE_RELEASE_PUBLIC_KEY} -X ${LDPKG}.ReleaseTrustedKeys=${SHUTTLE_RELEASE_TRUSTED_KEYS} -X ${LDPKG}.ReleaseRevokedKeyIDs=${SHUTTLE_RELEASE_REVOKED_KEY_IDS:-}"
 fi
 
 # Release outputs are owned by this script. Clean them only after every signed
@@ -95,9 +95,9 @@ if [ "${SHUTTLE_RELEASE_REQUIRE_SIGNATURE:-}" = "1" ]; then
   cd "$ROOT/app/go-cli"
   go run ./cmd/release-sign "$DIST/latest.json"
   # A release installer pins the same validated public key as the binary.
-  case "$DEPLOYSHUTTLE_RELEASE_KEY_ID" in *[!A-Za-z0-9._-]*|'') echo 'installer key id has unsupported characters' >&2; exit 1;; esac
-  sed -e "s|@RELEASE_KEY_ID@|$DEPLOYSHUTTLE_RELEASE_KEY_ID|g" \
-      -e "s|@RELEASE_PUBLIC_KEY@|$DEPLOYSHUTTLE_RELEASE_PUBLIC_KEY|g" \
+  case "$SHUTTLE_RELEASE_KEY_ID" in *[!A-Za-z0-9._-]*|'') echo 'installer key id has unsupported characters' >&2; exit 1;; esac
+  sed -e "s|@RELEASE_KEY_ID@|$SHUTTLE_RELEASE_KEY_ID|g" \
+      -e "s|@RELEASE_PUBLIC_KEY@|$SHUTTLE_RELEASE_PUBLIC_KEY|g" \
       "$ROOT/scripts/install.sh" > "$DIST/install.sh"
 
 fi

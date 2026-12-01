@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/secrets"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/secrets"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 // applicationSecretPayloadVersion is the format of the material a deploy sends

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 	gossh "golang.org/x/crypto/ssh"
 )
 

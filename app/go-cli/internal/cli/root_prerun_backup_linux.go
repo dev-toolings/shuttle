@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 	"gopkg.in/yaml.v3"
 )
 

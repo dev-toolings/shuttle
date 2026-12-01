@@ -3,7 +3,7 @@ package cli
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 	"strings"
 	"testing"
 	"time"

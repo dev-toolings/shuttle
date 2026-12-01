@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/execx"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/execx"
 )
 
 type Check func(execx.Adapter) CheckResult
@@ -252,7 +252,7 @@ func categoryEnabled(category string, enabled map[string]bool) bool {
 
 func ConsoleWithOptions(report Report, color, showSkipped bool) string {
 	var b strings.Builder
-	title := "DeployShuttle Doctor Report"
+	title := "Shuttle Doctor Report"
 	if color {
 		title = ansiCyan + title + ansiReset
 	}

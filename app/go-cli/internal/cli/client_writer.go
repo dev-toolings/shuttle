@@ -5,7 +5,7 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/operationwriters"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/operationwriters"
 )
 
 // clientWriterShimArg is argv[1] for the private admission shim. It is not a

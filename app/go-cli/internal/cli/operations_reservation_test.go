@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 func reservationTestClient(t *testing.T, handle func(user, command string, stdin []byte) shuttlessh.Result) (*shuttlessh.Client, trustedHostIdentity, ed25519.PrivateKey) {
@@ -107,6 +107,9 @@ func TestOperationReservationLostReplyAdoptsOwnRecord(t *testing.T) {
 }
 
 func TestOperationReservationReusesOneIDAcrossBusyWait(t *testing.T) {
+	previous := operationReservationPoll
+	operationReservationPoll = time.Millisecond
+	t.Cleanup(func() { operationReservationPoll = previous })
 	var sends reservationSendLog
 	client, identity, key := reservationTestClient(t, func(_, command string, stdin []byte) shuttlessh.Result {
 		if !strings.HasSuffix(command, "/usr/local/libexec/shuttle-root apply") {

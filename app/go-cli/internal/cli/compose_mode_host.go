@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/shell"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/shell"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 // Everything the compose strategy runs on the host is a `docker` or `docker

@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/operationwriters"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/operationwriters"
 )
 
 func TestRunClientWriterRefusesUnsupportedPlatform(t *testing.T) {

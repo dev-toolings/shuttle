@@ -1,6 +1,6 @@
 # Third-party notices
 
-DeployShuttle includes the following components in its native PDF renderer.
+Shuttle includes the following components in its native PDF renderer.
 
 ## go-pdf/fpdf
 

@@ -7,7 +7,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 )
 
 func rootHelperSupported() bool { return false }
@@ -38,6 +38,12 @@ func applyRootSecrets(rootplan.Plan, []byte) error {
 	return errors.New("shuttle-root is supported only on Linux")
 }
 func applyRootHostSecrets(rootplan.Plan, io.Writer) error {
+	return errors.New("shuttle-root is supported only on Linux")
+}
+func applyRootReadyProbe(rootplan.Plan) error {
+	return errors.New("shuttle-root is supported only on Linux")
+}
+func applyRootPreDeploy(rootplan.Plan) error {
 	return errors.New("shuttle-root is supported only on Linux")
 }
 

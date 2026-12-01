@@ -1,5 +1,5 @@
 // Package version exposes build-time metadata. Values are injected via
-// `-ldflags "-X github.com/dev-toolings/deploy-shuttle/go-cli/internal/version.Version=..."` at build time.
+// `-ldflags "-X github.com/dev-toolings/shuttle/app/go-cli/internal/version.Version=..."` at build time.
 package version
 
 // Version is the CLI release. Defaults to "dev" when not injected.

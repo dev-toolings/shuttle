@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 )
 
 // A VPS that is configured, hardened, SSH-locked down and proven must not be

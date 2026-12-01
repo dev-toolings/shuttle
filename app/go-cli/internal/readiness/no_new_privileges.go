@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/execx"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/execx"
 )
 
 // Swarm's Compose converter discards security_opt. Only the live daemon can

@@ -51,7 +51,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-timing_file="${XDG_CACHE_HOME:-${HOME}/.cache}/deploy-shuttle/test-timings"
+timing_file="${XDG_CACHE_HOME:-${HOME}/.cache}/shuttle/test-timings"
 declare -A timing_ms=()
 if [[ -f $timing_file ]]; then
   while read -r seconds test_name extra; do

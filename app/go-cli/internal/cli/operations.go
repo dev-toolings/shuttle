@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 	"github.com/spf13/cobra"
 )
 
@@ -505,8 +505,10 @@ func ageSince(value string) string {
 const operationReservationWait = 10 * time.Minute
 
 // operationReservationPoll spaces the retries. Each retry is one signed SSH
-// round trip, so it is kept well above the helper's own lock poll.
-const operationReservationPoll = 5 * time.Second
+// round trip, so it is kept well above the helper's own lock poll. It is a
+// variable only so a test can shorten it: the busy-wait test slept two full
+// polls (10 s, measured 2026-11-24) to check three sends.
+var operationReservationPoll = 5 * time.Second
 
 // Unknown reservation replies are retried only a small, bounded number of
 // times. The reservation ID makes those sends idempotent at the coordinator.

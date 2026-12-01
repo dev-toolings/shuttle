@@ -17,10 +17,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/shell"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/shell"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 // Adoption converges a host that is already in service instead of refusing it.
@@ -765,10 +765,12 @@ func proveAdoptionAdministrators(identity setupIdentity, options setupOptions) e
 }
 
 // adoptionLoginProofBudget bounds the retry. Past it the account really cannot
-// log in, and that is the lockout this proof exists to catch.
-const adoptionLoginProofBudget = 30 * time.Second
+// log in, and that is the lockout this proof exists to catch. Both values are
+// variables only so a test can shorten them: the rollback test waited the whole
+// 30 s budget to see one refused login (measured 2026-11-24).
+var adoptionLoginProofBudget = 30 * time.Second
 
-const adoptionLoginProofPoll = time.Second
+var adoptionLoginProofPoll = time.Second
 
 // dialAfterSSHDReload connects to an account, tolerating the window in which
 // the reloaded sshd is not yet listening. It is not a retry on failure in

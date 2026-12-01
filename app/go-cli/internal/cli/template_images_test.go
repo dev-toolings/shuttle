@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/images"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/images"
 )
 
 type registryTransport func(*http.Request) (*http.Response, error)
@@ -42,6 +42,8 @@ func fakeImageRegistry(r *http.Request) (*http.Response, error) {
 			body = `{"tags":["3.11.0-slim-trixie"]}`
 		case strings.Contains(r.URL.Path, "astral-sh/uv"):
 			body = `{"tags":["0.13.0-python3.11-trixie-slim"]}`
+		case strings.Contains(r.URL.Path, "composer/composer"):
+			body = `{"tags":["2.10.3-bin","2.11.3-bin","2.11.3","3.0.0-bin-rc1"]}`
 		default:
 			status = 404
 		}
@@ -52,6 +54,7 @@ func fakeImageRegistry(r *http.Request) (*http.Response, error) {
 			"/v2/library/node/manifests/24.1.0-alpine":                 true,
 			"/v2/library/python/manifests/3.11.0-slim-trixie":          true,
 			"/v2/astral-sh/uv/manifests/0.13.0-python3.11-trixie-slim": true,
+			"/v2/composer/composer/manifests/2.11.3-bin":               true,
 		}
 		if !valid[r.URL.Path] {
 			status = 404
@@ -118,6 +121,16 @@ func TestInitLeavesExistingDockerfileWithoutResolution(t *testing.T) {
 			t.Fatalf("body=%q err=%v", body, err)
 		}
 	})
+}
+
+// The PHP presets used to build with a floating composer/composer:2-bin, the
+// only base `init` left unpinned; it now resolves like the others, on its
+// major and its -bin variant.
+func TestComposerTemplateImageIsPinnedOnItsMajorAndVariant(t *testing.T) {
+	body, err := resolveDockerfileImages(context.Background(), "FROM __SHUTTLE_COMPOSER_IMAGE__ AS composer\n", nil)
+	if err != nil || body != "FROM composer/composer:2.11.3-bin@sha256:"+strings.Repeat("a", 64)+" AS composer\n" {
+		t.Fatalf("body=%q err=%v", body, err)
+	}
 }
 
 func TestPythonAndUVTemplatesUseSameMinor(t *testing.T) {

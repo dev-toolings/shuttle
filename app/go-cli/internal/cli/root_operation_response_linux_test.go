@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/operationwriters"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/operationwriters"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 )
 
 // Frozen top-level Record shape from c762f5f. Nested types did not change in

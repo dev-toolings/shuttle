@@ -114,7 +114,7 @@ func TestLoadRefusesUnusableApplicationSecrets(t *testing.T) {
 	}{
 		{"lowercase key", "    signing_key:\n      services: [web]\n", "invalid secret key"},
 		{"no service", "    SIGNING_KEY:\n      services: []\n", "services must not be empty"},
-		{"unknown exposure", "    SIGNING_KEY:\n      services: [web]\n      expose: stdout\n", "expose must be file or env"},
+		{"unknown exposure", "    SIGNING_KEY:\n      services: [web]\n      expose: stdout\n", "expose must be file, env or env_file"},
 		{"repeated service", "    SIGNING_KEY:\n      services: [web, web]\n", "more than once"},
 		{"name too long", "    " + strings.Repeat("A", 41) + ":\n      services: [web]\n", "above the 40"},
 	}
@@ -212,7 +212,7 @@ func TestAppKeyIsAnOrdinarySecretOutsideTheLaravelPreset(t *testing.T) {
     APP_KEY:
       services: [api]
       expose: socket
-`); err == nil || !strings.Contains(err.Error(), "secret APP_KEY expose must be file or env") {
+`); err == nil || !strings.Contains(err.Error(), "secret APP_KEY expose must be file, env or env_file") {
 		t.Fatalf("an ordinary secret rule must still apply to APP_KEY, got %v", err)
 	}
 }

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 	"gopkg.in/yaml.v3"
 )
 
@@ -134,6 +134,9 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 			return "", err
 		}
 	}
+	if err := runPreDeployHook(cfg, client, identity, privateKey, operationID, images, manifest, parsed); err != nil {
+		return "", err
+	}
 	stackConfig := *cfg
 	stackConfig.Secrets.Items = applicationSecretItems(cfg)
 	if manifest.Hashvault != nil {
@@ -182,6 +185,9 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 		*outcomeOut[0] = promotionOutcomeFromPromoteResponse(result.Stdout)
 	}
 	reportRootHelperWarnings(result.Stderr)
+	if err := runReadyProbe(cfg, client, identity, privateKey, operationID); err != nil {
+		return "", err
+	}
 	return stack, nil
 }
 
@@ -291,6 +297,9 @@ func secureStack(body string, cfg *config.Config, webPort string) (string, error
 			// second health-gated cold start, paid sequentially after the first —
 			// pure promotion latency, which is what made a PHP stack blow past the
 			// convergence deadline.
+			if svc, ok := cfg.Services[name]; ok && svc.Replicas > 1 {
+				return "", fmt.Errorf("services.%s.replicas is %d, but the published service stays at 1 replica; start-first is what removes the gap, a second replica only adds promotion time", name, svc.Replicas)
+			}
 			deploy["replicas"] = 1
 			labels, _ := deploy["labels"].(map[string]any)
 			if labels == nil {
@@ -439,6 +448,14 @@ func secureStack(body string, cfg *config.Config, webPort string) (string, error
 			"monitor":        strconv.Itoa(cfg.EffectiveUpdateMonitorSeconds()) + "s",
 		}
 		deploy["rollback_config"] = map[string]any{"parallelism": 1, "order": order}
+		if name != cfg.PrimaryServiceName() {
+			if svc, ok := cfg.Services[name]; ok && svc.Replicas > 0 {
+				if current, exists := deploy["replicas"]; exists && replicaCount(current) != svc.Replicas {
+					return "", fmt.Errorf("service %s replicas is %v in the compose file and %d in config.json; make them match, config.json is what Shuttle applies", name, current, svc.Replicas)
+				}
+				deploy["replicas"] = svc.Replicas
+			}
+		}
 		deploy["restart_policy"] = swarmRestartPolicy(deploy)
 		limits := cfg.ServiceLimits(name)
 		deploy["resources"] = map[string]any{
@@ -448,6 +465,19 @@ func secureStack(body string, cfg *config.Config, webPort string) (string, error
 	}
 	encoded, err := yaml.Marshal(root)
 	return string(encoded), err
+}
+
+func replicaCount(value any) int {
+	switch typed := value.(type) {
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	case float64:
+		return int(typed)
+	default:
+		return -1
+	}
 }
 
 func swarmRestartPolicy(deploy map[string]any) map[string]any {

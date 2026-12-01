@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 func TestDestroyStackReportsHelperOutputBeforeFailure(t *testing.T) {

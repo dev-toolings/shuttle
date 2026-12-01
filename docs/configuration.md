@@ -891,6 +891,40 @@ application's secrets, and none of the rest is read. The CLI never sees a value:
 the signed plan carries the path and the key names, and the answer carries a
 truncated digest per key so the client can name the objects its stack mounts.
 
+One deploy carries at most 64 application secrets. A key with `"optional": true`
+may be missing or empty in that file: it is not mounted and the deploy
+continues. Any other missing key still fails the deploy.
+
+`services.<name>.secrets` is the same binding as `secrets.items.<KEY>.services`.
+Listing a key on the service fills an empty `services` list. Listing it on both
+sides with two different service sets is refused.
+
+`expose: env_file` publishes one file per service, mounted at
+`/run/secrets/shuttle.<service>.env` (mode `0400`) and announced as
+`SHUTTLE_ENV_FILE`. The file contains only that service's keys. It requires
+`secrets.backend: host` and a helper that advertises `host-secrets-env-file`.
+
+`deploy --dry-run` prints one line per service: the secrets it will mount, with
+their mode, owner and whether they are optional.
+
+`readiness.ready_path` is probed on the VPS after the new tasks are running and
+before the release is accepted. It works for `expose: internal` and `expose:
+public`. A non-2xx fails the promotion. It is not `deploy.availability_url`,
+which stays an HTTP call from the operator's machine and remains forbidden on
+an internal application.
+
+`deploy.pre_deploy` runs once, on the digest that is about to be promoted,
+before `docker stack deploy`. `service` names whose network and secrets are
+used, `command` is an argument list, `timeout_seconds` defaults to 120 and
+cannot exceed 600. A non-zero exit cancels the promotion. The stack that is
+already serving is not touched.
+
+`services.<name>.replicas` is what Swarm receives. The published service stays
+at one replica. A compose file that names a different replica count for the
+same service is refused. Two configs in one directory (`config*.json`) that
+target the same `server.host` and the same `app` with different domains are
+refused: the second deploy would replace the first stack.
+
 Use it when the credentials already exist on the server and copying them to a
 workstation, so that Shuttle could send them back, would be the only reason they
 ever left it.

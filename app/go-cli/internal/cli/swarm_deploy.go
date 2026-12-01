@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/output"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/output"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1080,6 +1080,9 @@ func checkDeployInputs(cfg *config.Config) (deployInputs, error) {
 	// Dockerfile proves the runtime image's behaviour (including --skip-build),
 	// so warn rather than reject an image whose application may read the files.
 	// Generated PHP presets already implement this contract in their entrypoint.
+	for _, line := range cfg.SecretAuditLines() {
+		output.Detail("%s", line)
+	}
 	for _, key := range cfg.ApplicationSecretKeys() {
 		item := cfg.Secrets.Items[key]
 		if item.ExposeMode() == "env" {
@@ -1255,8 +1258,14 @@ func generateSwarmStackWithSecrets(cf *composeFile, cfg *config.Config, imageOve
 		sort.Strings(keys)
 		for _, key := range keys {
 			item := cfg.Secrets.Items[key]
+			if item.ExposeMode() == "env_file" {
+				continue
+			}
 			entry, ok := manifest.Secrets[key]
 			if !ok || strings.TrimSpace(entry.Name) == "" {
+				if item.Optional {
+					continue
+				}
 				return "", fmt.Errorf("secret %s has not been pushed to Swarm", key)
 			}
 			topSecrets[entry.Name] = map[string]any{"external": true}
@@ -1293,6 +1302,21 @@ func generateSwarmStackWithSecrets(cf *composeFile, cfg *config.Config, imageOve
 		for serviceName, envKeys := range envKeysByService {
 			rawService := services[serviceName].(map[string]any)
 			rawService["environment"] = setEnvSecretAllowlist(rawService["environment"], strings.Join(envKeys, ","))
+		}
+		for serviceName, bundleKeys := range cfg.EnvFileBundles() {
+			entry, ok := manifest.Secrets[envFileSecretKey(serviceName)]
+			if !ok || strings.TrimSpace(entry.Name) == "" {
+				return "", fmt.Errorf("env file for service %s has not been pushed to Swarm", serviceName)
+			}
+			topSecrets[entry.Name] = map[string]any{"external": true}
+			rawService, ok := services[serviceName].(map[string]any)
+			if !ok {
+				return "", fmt.Errorf("env file references unknown service %q", serviceName)
+			}
+			reference := map[string]any{"source": entry.Name, "target": "shuttle." + serviceName + ".env", "mode": 0o400}
+			rawService["secrets"] = appendComposeSecret(rawService["secrets"], reference)
+			rawService["environment"] = setEnvFilePath(rawService["environment"], "/run/secrets/shuttle."+serviceName+".env")
+			_ = bundleKeys
 		}
 	}
 
@@ -1542,6 +1566,21 @@ func removeEnvSecretAllowlist(existing any) any {
 			}
 		}
 		return result
+	default:
+		return existing
+	}
+}
+
+func setEnvFilePath(existing any, path string) any {
+	const name = "SHUTTLE_ENV_FILE"
+	switch typed := existing.(type) {
+	case map[string]any:
+		typed[name] = path
+		return typed
+	case []any:
+		return append(typed, name+"="+path)
+	case nil:
+		return map[string]any{name: path}
 	default:
 		return existing
 	}

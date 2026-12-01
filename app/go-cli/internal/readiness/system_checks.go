@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/execx"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/execx"
 )
 
 // checkSSHRootLogin fails if sshd_config explicitly enables PermitRootLogin yes.

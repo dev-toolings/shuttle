@@ -1,5 +1,5 @@
 // Package detect analyses a project directory to identify the technology stack
-// and produce an appropriate DeployShuttle configuration preset.
+// and produce an appropriate Shuttle configuration preset.
 package detect
 
 import (

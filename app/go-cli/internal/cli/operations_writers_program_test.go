@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/backup"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/backup"
 )
 
 // The live VPS refused every operation ID because the program read the base64

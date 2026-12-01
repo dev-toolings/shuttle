@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/release"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/release"
 )
 
 type manifest struct {
@@ -23,20 +23,20 @@ func main() {
 	if len(os.Args) != 2 {
 		fail("usage: release-sign <latest.json>")
 	}
-	keyID, privateKey, publicKey := os.Getenv("DEPLOYSHUTTLE_RELEASE_KEY_ID"), os.Getenv("DEPLOYSHUTTLE_RELEASE_SIGNING_KEY"), os.Getenv("DEPLOYSHUTTLE_RELEASE_PUBLIC_KEY")
+	keyID, privateKey, publicKey := os.Getenv("SHUTTLE_RELEASE_KEY_ID"), os.Getenv("SHUTTLE_RELEASE_SIGNING_KEY"), os.Getenv("SHUTTLE_RELEASE_PUBLIC_KEY")
 	if keyID == "" || privateKey == "" || publicKey == "" {
-		fail("DEPLOYSHUTTLE_RELEASE_KEY_ID, DEPLOYSHUTTLE_RELEASE_SIGNING_KEY and DEPLOYSHUTTLE_RELEASE_PUBLIC_KEY are required")
+		fail("SHUTTLE_RELEASE_KEY_ID, SHUTTLE_RELEASE_SIGNING_KEY and SHUTTLE_RELEASE_PUBLIC_KEY are required")
 	}
 	private, err := base64.StdEncoding.DecodeString(privateKey)
 	if err != nil || (len(private) != ed25519.PrivateKeySize && len(private) != ed25519.SeedSize) {
-		fail("DEPLOYSHUTTLE_RELEASE_SIGNING_KEY must be base64 Ed25519 seed or private key")
+		fail("SHUTTLE_RELEASE_SIGNING_KEY must be base64 Ed25519 seed or private key")
 	}
 	if len(private) == ed25519.SeedSize {
 		private = ed25519.NewKeyFromSeed(private)
 	}
 	public, err := base64.StdEncoding.DecodeString(publicKey)
 	if err != nil || len(public) != ed25519.PublicKeySize {
-		fail("DEPLOYSHUTTLE_RELEASE_PUBLIC_KEY must be a base64 Ed25519 public key")
+		fail("SHUTTLE_RELEASE_PUBLIC_KEY must be a base64 Ed25519 public key")
 	}
 	if !ed25519.PublicKey(public).Equal(ed25519.PrivateKey(private).Public()) {
 		fail("release public key does not match signing key")

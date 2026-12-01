@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/release"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/release"
 )
 
 type manifest struct {
@@ -25,9 +25,9 @@ func main() {
 	if len(os.Args) != 2 {
 		fail("usage: release-verify <manifest.json>")
 	}
-	public := os.Getenv("DEPLOYSHUTTLE_RELEASE_PUBLIC_KEY")
+	public := os.Getenv("SHUTTLE_RELEASE_PUBLIC_KEY")
 	if public == "" {
-		fail("DEPLOYSHUTTLE_RELEASE_PUBLIC_KEY is required")
+		fail("SHUTTLE_RELEASE_PUBLIC_KEY is required")
 	}
 	data, err := os.ReadFile(os.Args[1])
 	if err != nil {

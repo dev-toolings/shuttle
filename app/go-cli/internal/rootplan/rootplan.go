@@ -151,7 +151,7 @@ type SecretsOperation struct {
 // It mirrors the application-secret ceiling enforced on the configuration side,
 // restated here because this package is the wire contract the privileged helper
 // validates against and must not depend on what the caller believes.
-const MaxHostSecretKeys = 32
+const MaxHostSecretKeys = 64
 
 // MaxHostSecretsEnvFile bounds the path the helper is asked to open.
 const MaxHostSecretsEnvFile = 512
@@ -171,6 +171,45 @@ type HostSecretsOperation struct {
 	App     string   `json:"app"`
 	EnvFile string   `json:"env_file"`
 	Keys    []string `json:"keys"`
+	// Optional keys may be absent or empty in the env file. They are omitted
+	// from the published set instead of failing the operation. Empty so a
+	// plan that does not use the feature stays byte-identical on the wire.
+	Optional []string `json:"optional,omitempty"`
+	// Bundles names, per service, the keys that must also be published as one
+	// env file secret (/run/secrets/shuttle.<service>.env) instead of one
+	// Docker Secret per key.
+	Bundles []HostSecretBundle `json:"bundles,omitempty"`
+}
+
+// HostSecretBundle is one filtered env file for one service.
+type HostSecretBundle struct {
+	Service string   `json:"service"`
+	Keys    []string `json:"keys"`
+}
+
+// PreDeployOperation runs one command on the image about to be promoted.
+// The command is a list of arguments, never a shell string.
+type PreDeployOperation struct {
+	App            string   `json:"app"`
+	Service        string   `json:"service"`
+	Image          string   `json:"image"`
+	Network        string   `json:"network"`
+	Networks       []string `json:"networks,omitempty"`
+	Command        []string `json:"command"`
+	TimeoutSeconds int      `json:"timeout_seconds"`
+	// Environment is the non-secret environment of the service. Secrets stay
+	// in SecretSources. A migration that reads CORE_STAGE from the compose
+	// file never saw it when the job only received secrets.
+	Environment   []string `json:"environment,omitempty"`
+	SecretSources []string `json:"secret_sources,omitempty"`
+}
+
+// ReadyProbeOperation asks the helper to GET a path on the promoted task.
+type ReadyProbeOperation struct {
+	App     string `json:"app"`
+	Service string `json:"service"`
+	Port    int    `json:"port"`
+	Path    string `json:"path"`
 }
 
 // HashvaultOperation authorizes a metadata-only request. Enrollment paths
@@ -218,6 +257,8 @@ type Plan struct {
 	Stack                   *StackOperation       `json:"stack,omitempty"`
 	Secrets                 *SecretsOperation     `json:"secrets,omitempty"`
 	HostSecrets             *HostSecretsOperation `json:"host_secrets,omitempty"`
+	PreDeploy               *PreDeployOperation   `json:"pre_deploy,omitempty"`
+	ReadyProbe              *ReadyProbeOperation  `json:"ready_probe,omitempty"`
 	Hashvault               *HashvaultOperation   `json:"hashvault,omitempty"`
 	Audit                   *AuditOperation       `json:"audit,omitempty"`
 	Run                     *RunOperation         `json:"run,omitempty"`
@@ -452,11 +493,31 @@ func NewHashvaultSyncAction(app, operatorKeyFingerprint, hostFingerprint string,
 // plan, and therefore the same digest in the helper's journal: an operator
 // comparing two deploys should not have to decide whether a reordered list is a
 // different request.
+func NewPreDeployAction(app, service, image, network string, command []string, timeout int, secrets []string, operatorKeyFingerprint, hostFingerprint string, now time.Time, validity time.Duration) (Plan, error) {
+	plan := Plan{Schema: Schema, Action: "pre-deploy-run", GeneratedAt: now.UTC().Format(time.RFC3339), ExpiresAt: now.Add(validity).UTC().Format(time.RFC3339), OperatorUser: "deploy", OperatorKeyFingerprint: operatorKeyFingerprint, RequiredHostFingerprint: hostFingerprint, PreDeploy: &PreDeployOperation{App: app, Service: service, Image: image, Network: network, Command: command, TimeoutSeconds: timeout, SecretSources: secrets}}
+	return seal(plan)
+}
+
+func NewReadyProbeAction(app, service string, port int, path, operatorKeyFingerprint, hostFingerprint string, now time.Time, validity time.Duration) (Plan, error) {
+	plan := Plan{Schema: Schema, Action: "ready-probe", GeneratedAt: now.UTC().Format(time.RFC3339), ExpiresAt: now.Add(validity).UTC().Format(time.RFC3339), OperatorUser: "deploy", OperatorKeyFingerprint: operatorKeyFingerprint, RequiredHostFingerprint: hostFingerprint, ReadyProbe: &ReadyProbeOperation{App: app, Service: service, Port: port, Path: path}}
+	return seal(plan)
+}
+
 func NewHostSecretsAction(app, envFile string, keys []string, operatorKeyFingerprint, hostFingerprint string, now time.Time, validity time.Duration) (Plan, error) {
+	return NewHostSecretsActionWith(app, envFile, keys, nil, nil, operatorKeyFingerprint, hostFingerprint, now, validity)
+}
+
+// NewHostSecretsActionWith is NewHostSecretsAction plus the optional-key and
+// env-file bundle lists. Nil lists omit those fields, so a plan that does not
+// use them signs the same digest as before.
+func NewHostSecretsActionWith(app, envFile string, keys, optional []string, bundles []HostSecretBundle, operatorKeyFingerprint, hostFingerprint string, now time.Time, validity time.Duration) (Plan, error) {
 	ordered := append([]string(nil), keys...)
 	slices.Sort(ordered)
 	ordered = slices.Compact(ordered)
-	plan := Plan{Schema: Schema, Action: "secrets-host", GeneratedAt: now.UTC().Format(time.RFC3339), ExpiresAt: now.Add(validity).UTC().Format(time.RFC3339), OperatorUser: "deploy", OperatorKeyFingerprint: operatorKeyFingerprint, RequiredHostFingerprint: hostFingerprint, HostSecrets: &HostSecretsOperation{App: app, EnvFile: envFile, Keys: ordered}}
+	optionalOrdered := append([]string(nil), optional...)
+	slices.Sort(optionalOrdered)
+	optionalOrdered = slices.Compact(optionalOrdered)
+	plan := Plan{Schema: Schema, Action: "secrets-host", GeneratedAt: now.UTC().Format(time.RFC3339), ExpiresAt: now.Add(validity).UTC().Format(time.RFC3339), OperatorUser: "deploy", OperatorKeyFingerprint: operatorKeyFingerprint, RequiredHostFingerprint: hostFingerprint, HostSecrets: &HostSecretsOperation{App: app, EnvFile: envFile, Keys: ordered, Optional: optionalOrdered, Bundles: bundles}}
 	return seal(plan)
 }
 
@@ -829,6 +890,36 @@ func validate(plan Plan, signed bool) error {
 		if err := validateMonitoringOperation(plan.Monitoring, plan.Action); err != nil {
 			return err
 		}
+	case "pre-deploy-run":
+		if plan.PreDeploy == nil || plan.Stack != nil || plan.HostSecrets != nil || plan.Secrets != nil {
+			return errors.New("pre-deploy operation is incomplete")
+		}
+		if !appName.MatchString(plan.PreDeploy.App) || !serviceName.MatchString(plan.PreDeploy.Service) {
+			return errors.New("invalid pre-deploy operation")
+		}
+		if plan.PreDeploy.TimeoutSeconds < 1 || plan.PreDeploy.TimeoutSeconds > 600 || len(plan.PreDeploy.Command) == 0 || len(plan.PreDeploy.Command) > 16 {
+			return errors.New("invalid pre-deploy operation")
+		}
+		if strings.ContainsAny(plan.PreDeploy.Image, " \r\n") || plan.PreDeploy.Image == "" || strings.ContainsAny(plan.PreDeploy.Network, " \r\n") || plan.PreDeploy.Network == "" {
+			return errors.New("invalid pre-deploy operation")
+		}
+		for _, network := range plan.PreDeploy.Networks {
+			if network == "" || strings.ContainsAny(network, " \r\n") {
+				return errors.New("invalid pre-deploy operation")
+			}
+		}
+		for _, variable := range plan.PreDeploy.Environment {
+			if variable == "" || strings.ContainsAny(variable, "\r\n") || !strings.Contains(variable, "=") {
+				return errors.New("invalid pre-deploy operation")
+			}
+		}
+	case "ready-probe":
+		if plan.ReadyProbe == nil || plan.Stack != nil || plan.HostSecrets != nil || plan.Secrets != nil {
+			return errors.New("ready probe operation is incomplete")
+		}
+		if !appName.MatchString(plan.ReadyProbe.App) || !serviceName.MatchString(plan.ReadyProbe.Service) || plan.ReadyProbe.Port < 1 || plan.ReadyProbe.Port > 65535 || !strings.HasPrefix(plan.ReadyProbe.Path, "/") {
+			return errors.New("invalid ready probe operation")
+		}
 	case "backup-status":
 		if plan.BackupStatus == nil || plan.Stack != nil || plan.Secrets != nil || plan.HostSecrets != nil || plan.Audit != nil || plan.Run != nil || plan.Baseline != nil || plan.Helper != nil || plan.Monitoring != nil || !appName.MatchString(plan.BackupStatus.App) || !operationName.MatchString(plan.BackupStatus.OperationID) || !contentDigest.MatchString(plan.BackupStatus.PayloadSHA256) {
 			return errors.New("invalid backup status operation")
@@ -898,7 +989,7 @@ func operationBindingMatches(action, kind string) bool {
 		return kind == "rollback" || kind == "deploy"
 	case "stack-reclaim":
 		return kind == "deploy" || kind == "cache-prune"
-	case "secrets-apply", "secrets-host", "secrets-hashvault":
+	case "secrets-apply", "secrets-host", "secrets-hashvault", "pre-deploy-run", "ready-probe":
 		return kind == "deploy"
 	case "hashvault-sync":
 		return kind == "secrets-sync"
@@ -1052,6 +1143,16 @@ func validateHostSecrets(operation *HostSecretsOperation) error {
 	for _, key := range operation.Keys {
 		if !secretKey.MatchString(key) {
 			return fmt.Errorf("host secrets keys contain invalid key %q", key)
+		}
+	}
+	if len(operation.Optional) > 0 {
+		if !slices.IsSorted(operation.Optional) {
+			return errors.New("host secrets optional keys must be sorted")
+		}
+		for _, key := range operation.Optional {
+			if !slices.Contains(operation.Keys, key) {
+				return fmt.Errorf("host secrets optional key %s is not one of the requested keys", key)
+			}
 		}
 	}
 	return nil

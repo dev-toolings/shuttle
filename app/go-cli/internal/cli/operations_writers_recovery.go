@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/backup"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/operationwriters"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/backup"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/operationwriters"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 	"github.com/spf13/cobra"
 )
 

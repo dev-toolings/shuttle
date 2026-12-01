@@ -1,9 +1,9 @@
-# DeployShuttle : regles du projet
+# Shuttle : regles du projet
 
 ## Versions et securite des composants
 
 Ces regles s'appliquent aux nouvelles installations, aux configurations generees,
-aux images par defaut et aux mises a jour des dependances de DeployShuttle.
+aux images par defaut et aux mises a jour des dependances de Shuttle.
 
 - PostgreSQL est toujours installe nativement sur l'hote et gere par systemd.
   Ne jamais proposer ou installer PostgreSQL dans Docker, y compris pour une

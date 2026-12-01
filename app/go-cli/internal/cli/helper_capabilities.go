@@ -7,10 +7,11 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/version"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/version"
 )
 
 const (
@@ -64,7 +65,12 @@ const (
 	// fall back to operation-abort and leave recovery_required without a mutation.
 	// This covers journal-proven pre-promotion deploy failures, runs refused
 	// before mutation or ended with a known outcome, and stack-apply pre-flight.
-	capabilityOperationRefusal = "operation-refusal"
+	capabilityOperationRefusal    = "operation-refusal"
+	capabilityHostSecrets64       = "host-secrets-64"
+	capabilityHostSecretsOptional = "host-secrets-optional"
+	capabilityHostSecretsEnvFile  = "host-secrets-env-file"
+	capabilityInternalReadyProbe  = "internal-ready-probe"
+	capabilityPreDeployOneshot    = "pre-deploy-oneshot"
 )
 
 var rootHelperCapabilityName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
@@ -103,6 +109,8 @@ var rootPlanRequestCapabilities = map[string]string{
 	"action:secrets-apply":              "",
 	"action:secrets-hashvault":          capabilitySecretsHashvault,
 	"action:secrets-host":               "",
+	"action:ready-probe":                capabilityInternalReadyProbe,
+	"action:pre-deploy-run":             capabilityPreDeployOneshot,
 	"action:stack-apply":                "",
 	"action:stack-reclaim":              "",
 	"action:stack-rollback":             "",
@@ -146,6 +154,11 @@ func currentRootHelperCapabilities() rootHelperCapabilities {
 		capabilityDestroySafeOptions,
 		capabilityInfraImagesAudit,
 		capabilityOperationRefusal,
+		capabilityHostSecrets64,
+		capabilityHostSecretsOptional,
+		capabilityHostSecretsEnvFile,
+		capabilityInternalReadyProbe,
+		capabilityPreDeployOneshot,
 	}
 	sort.Strings(features)
 	return rootHelperCapabilities{Protocol: rootHelperProtocolVersion, Version: version.Version, Features: features}
@@ -194,6 +207,21 @@ func requiredRootHelperCapabilities(cfg *config.Config) []string {
 	required := []string{capabilityCoordinatedOperations, capabilityStackConvergenceWait}
 	if cfg.UsesHostSecrets() {
 		required = append(required, capabilitySecretsHost)
+	}
+	if cfg.NeedsSecretCeiling64() {
+		required = append(required, capabilityHostSecrets64)
+	}
+	if cfg.UsesOptionalSecrets() {
+		required = append(required, capabilityHostSecretsOptional)
+	}
+	if cfg.UsesEnvFileSecrets() {
+		required = append(required, capabilityHostSecretsEnvFile)
+	}
+	if strings.TrimSpace(cfg.Readiness.ReadyPath) != "" {
+		required = append(required, capabilityInternalReadyProbe)
+	}
+	if cfg.Deploy.PreDeploy != nil {
+		required = append(required, capabilityPreDeployOneshot)
 	}
 	if cfg.UsesHashvaultSecrets() {
 		required = append(required, capabilitySecretsHashvault)

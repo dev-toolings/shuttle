@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/shell"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/shell"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/images"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/output"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/images"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/output"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 type infraResolver interface {
@@ -192,7 +192,7 @@ func resolveConfiguredInfrastructure(ctx context.Context, cfg *config.Config, in
 		// data): it is used exactly, never moved by resolution. Tag-only
 		// overrides are resolved like the defaults. Caddy's digest-only form is
 		// the legacy `init` default and is handled as unset elsewhere.
-		if strings.Contains(image.override, "@sha256:") && (image.repo == "redis" || image.repo == "rabbitmq" || strings.Contains(strings.SplitN(image.override, "@", 2)[0], ":")) {
+		if infrastructureOverrideIsExact(image.repo, image.override) {
 			if !validRetainedInfrastructureReference(image.repo, image.override) {
 				return fmt.Errorf("resolve %s infrastructure image: configured image %q is not an official %s reference with a valid digest", image.repo, image.override, image.repo)
 			}
@@ -212,6 +212,13 @@ func resolveConfiguredInfrastructure(ctx context.Context, cfg *config.Config, in
 		cfg.Production.RabbitMQImage = cfg.ResolvedInfrastructure["rabbitmq"]
 	}
 	return nil
+}
+
+// infrastructureOverrideIsExact reports whether a config.json image is used as
+// written instead of being resolved. `doctor --outdated` asks the same
+// question, so both read it here.
+func infrastructureOverrideIsExact(repo, override string) bool {
+	return strings.Contains(override, "@sha256:") && (repo == "redis" || repo == "rabbitmq" || strings.Contains(strings.SplitN(override, "@", 2)[0], ":"))
 }
 
 func readRetainedInfrastructureImages(cfg *config.Config) (map[string]string, error) {

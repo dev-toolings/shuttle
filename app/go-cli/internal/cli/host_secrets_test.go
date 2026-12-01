@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 )
 
 func hostSecretConfig(items map[string]config.SecretItem) *config.Config {
@@ -67,7 +67,7 @@ func TestHostSecretsTreatAnEmptyValueAsMissing(t *testing.T) {
 // The operator has to learn which key their server does not set, and learn it
 // from the name of the key rather than from a service that never converges.
 func TestHostSecretsResponseNamesTheKeysTheServerDoesNotSet(t *testing.T) {
-	_, err := parseHostSecretsResponse("demo", []string{"JWT_SECRET_KEY"}, []byte(`{"version":1,"app":"demo","secrets":{},"missing":["JWT_SECRET_KEY"]}`))
+	_, err := parseHostSecretsResponse("demo", []string{"JWT_SECRET_KEY"}, nil, nil, []byte(`{"version":1,"app":"demo","secrets":{},"missing":["JWT_SECRET_KEY"]}`))
 	if err == nil || !strings.Contains(err.Error(), "JWT_SECRET_KEY") {
 		t.Fatalf("the error must name the missing key, got %v", err)
 	}
@@ -79,7 +79,7 @@ func TestHostSecretsResponseNamesTheKeysTheServerDoesNotSet(t *testing.T) {
 // A response that names another application would publish, into this stack, a
 // secret object belonging to something else.
 func TestHostSecretsResponseMustNameThisApplication(t *testing.T) {
-	_, err := parseHostSecretsResponse("demo", []string{"JWT_SECRET_KEY"}, []byte(`{"version":1,"app":"other","secrets":{"JWT_SECRET_KEY":"0123456789ab"}}`))
+	_, err := parseHostSecretsResponse("demo", []string{"JWT_SECRET_KEY"}, nil, nil, []byte(`{"version":1,"app":"other","secrets":{"JWT_SECRET_KEY":"0123456789ab"}}`))
 	if err == nil || !strings.Contains(err.Error(), "another application") {
 		t.Fatalf("expected the response to be refused, got %v", err)
 	}
@@ -88,7 +88,7 @@ func TestHostSecretsResponseMustNameThisApplication(t *testing.T) {
 // The fragment is concatenated into a Docker object name, so it is checked
 // before the name is built rather than after Docker refuses it.
 func TestHostSecretsResponseRefusesAnUnusableVersionFragment(t *testing.T) {
-	_, err := parseHostSecretsResponse("demo", []string{"JWT_SECRET_KEY"}, []byte(`{"version":1,"app":"demo","secrets":{"JWT_SECRET_KEY":"NOT-HEX"}}`))
+	_, err := parseHostSecretsResponse("demo", []string{"JWT_SECRET_KEY"}, nil, nil, []byte(`{"version":1,"app":"demo","secrets":{"JWT_SECRET_KEY":"NOT-HEX"}}`))
 	if err == nil || !strings.Contains(err.Error(), "version fragment") {
 		t.Fatalf("expected an invalid fragment to be refused, got %v", err)
 	}
@@ -98,7 +98,7 @@ func TestHostSecretsResponseRefusesAnUnusableVersionFragment(t *testing.T) {
 // and a version fragment. A client that derived one spelling and a helper that
 // derived another would publish a secret nothing mounts.
 func TestHostSecretsDeriveTheSameObjectNameAsTheLocalStore(t *testing.T) {
-	manifest, err := parseHostSecretsResponse("demo", []string{"JWT_SECRET_KEY"}, []byte(`{"version":1,"app":"demo","secrets":{"JWT_SECRET_KEY":"0123456789ab"}}`))
+	manifest, err := parseHostSecretsResponse("demo", []string{"JWT_SECRET_KEY"}, nil, nil, []byte(`{"version":1,"app":"demo","secrets":{"JWT_SECRET_KEY":"0123456789ab"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestHostSecretsRequireTheHelperCapability(t *testing.T) {
 // backend already does.
 func TestHostSecretsReachTheStackAsNamesOnly(t *testing.T) {
 	cfg := hostSecretConfig(map[string]config.SecretItem{"JWT_SECRET_KEY": {Services: []string{"web"}, Expose: "env"}})
-	manifest, err := parseHostSecretsResponse("demo", []string{"JWT_SECRET_KEY"}, []byte(`{"version":1,"app":"demo","secrets":{"JWT_SECRET_KEY":"0123456789ab"}}`))
+	manifest, err := parseHostSecretsResponse("demo", []string{"JWT_SECRET_KEY"}, nil, nil, []byte(`{"version":1,"app":"demo","secrets":{"JWT_SECRET_KEY":"0123456789ab"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

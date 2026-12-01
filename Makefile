@@ -1,4 +1,4 @@
-# DeployShuttle dev shortcuts. Run `make help` for the list, grouped by section.
+# Shuttle dev shortcuts. Run `make help` for the list, grouped by section.
 
 .DEFAULT_GOAL := help
 

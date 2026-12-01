@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 // ── --unmanaged: claiming a host Shuttle never installed ────────────────────

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 )
 
 // ── Lot A: the hardening transaction preserves the account it arrived on ─────

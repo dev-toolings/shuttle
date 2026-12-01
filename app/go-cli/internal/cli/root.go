@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/output"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/version"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/output"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/version"
 	"github.com/spf13/cobra"
 )
 

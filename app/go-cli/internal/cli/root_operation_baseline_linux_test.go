@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/operationwriters"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/operationwriters"
 )
 
 func TestRootOperationBaselineExactRoundTrip(t *testing.T) {

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/backuplifecycle"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/backuplifecycle"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 )
 
 func TestPersistLocalLifecycleUsesTheSharedProducerDTO(t *testing.T) {

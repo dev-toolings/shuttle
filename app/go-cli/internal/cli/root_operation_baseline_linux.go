@@ -16,8 +16,8 @@ import (
 	"regexp"
 	"strings"
 
-	coord "github.com/dev-toolings/deploy-shuttle/go-cli/internal/operations"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/operationwriters"
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/operationwriters"
 	"golang.org/x/sys/unix"
 )
 

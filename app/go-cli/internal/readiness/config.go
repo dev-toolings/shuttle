@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
-	deployconfig "github.com/dev-toolings/deploy-shuttle/go-cli/internal/config"
+	deployconfig "github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 )
 
 type Config struct {

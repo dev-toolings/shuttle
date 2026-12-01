@@ -3,7 +3,7 @@ set -eu
 umask 077
 
 root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
-env_file=${DEPLOYSHUTTLE_E2E_ENV_FILE:-$root/tmp/vps-e2e.env}
+env_file=${SHUTTLE_E2E_ENV_FILE:-$root/tmp/vps-e2e.env}
 if [ -f "$env_file" ]; then
   [ "$(stat -c '%a' "$env_file")" = 600 ] || {
     printf 'e2e-vps: environment file must have mode 600: %s\n' "$env_file" >&2
@@ -18,33 +18,33 @@ if [ -f "$env_file" ]; then
   . "$env_file"
   set +a
 fi
-host=${DEPLOYSHUTTLE_E2E_HOST:-}
-domain=${DEPLOYSHUTTLE_E2E_DOMAIN:-}
-expected_host_key=${DEPLOYSHUTTLE_EXPECTED_HOST_KEY:-}
-public_key=${DEPLOYSHUTTLE_PUBLIC_KEY:-$HOME/.ssh/id_ed25519.pub}
-work=${DEPLOYSHUTTLE_E2E_WORKDIR:-$root/tmp/vps-e2e}
+host=${SHUTTLE_E2E_HOST:-}
+domain=${SHUTTLE_E2E_DOMAIN:-}
+expected_host_key=${SHUTTLE_E2E_EXPECTED_HOST_KEY:-}
+public_key=${SHUTTLE_E2E_PUBLIC_KEY:-$HOME/.ssh/id_ed25519.pub}
+work=${SHUTTLE_E2E_WORKDIR:-$root/tmp/vps-e2e}
 
 die() { printf 'e2e-vps: %s\n' "$*" >&2; exit 1; }
 require_value() { eval "value=\${$1:-}"; [ -n "$value" ] || die "$1 is required"; }
 
-require_value DEPLOYSHUTTLE_E2E_HOST
-require_value DEPLOYSHUTTLE_E2E_DOMAIN
-require_value DEPLOYSHUTTLE_E2E_BINARY
-require_value DEPLOYSHUTTLE_EXPECTED_HOST_KEY
+require_value SHUTTLE_E2E_HOST
+require_value SHUTTLE_E2E_DOMAIN
+require_value SHUTTLE_E2E_BINARY
+require_value SHUTTLE_E2E_EXPECTED_HOST_KEY
 for command in jq sha256sum git; do
   command -v "$command" >/dev/null || die "$command is required"
 done
 case "$host" in *[!A-Za-z0-9.:-]*|-*) die 'invalid target host' ;; esac
 case "$domain" in *[!A-Za-z0-9.-]*|-*) die 'invalid public domain' ;; esac
-binary=$DEPLOYSHUTTLE_E2E_BINARY
+binary=$SHUTTLE_E2E_BINARY
 [ -x "$binary" ] || die "supplied CLI is not executable: $binary"
 binary=$(CDPATH='' cd -- "$(dirname "$binary")" && pwd)/$(basename "$binary")
-helper=${DEPLOYSHUTTLE_E2E_HELPER_BINARY:-$binary}
+helper=${SHUTTLE_E2E_HELPER_BINARY:-$binary}
 [ -f "$helper" ] || die "supplied Linux helper not found: $helper"
 helper=$(CDPATH='' cd -- "$(dirname "$helper")" && pwd)/$(basename "$helper")
 [ -f "$public_key" ] || die "public key not found: $public_key"
 public_key=$(CDPATH='' cd -- "$(dirname "$public_key")" && pwd)/$(basename "$public_key")
-printf '%s\n' "$expected_host_key" | grep -Eq '^SHA256:[A-Za-z0-9+/]{43}$' || die 'DEPLOYSHUTTLE_EXPECTED_HOST_KEY must be an ED25519 SHA256 fingerprint'
+printf '%s\n' "$expected_host_key" | grep -Eq '^SHA256:[A-Za-z0-9+/]{43}$' || die 'SHUTTLE_E2E_EXPECTED_HOST_KEY must be an ED25519 SHA256 fingerprint'
 
 mkdir -p "$work"
 work=$(CDPATH='' cd -- "$work" && pwd)
@@ -68,7 +68,7 @@ record_evidence() {
     --arg helper_sha256 "$helper_sha256" --argjson exit_code "$result" \
     --argjson cold "${cold_milliseconds:-null}" --argjson warm "${warm_milliseconds:-null}" \
     --argjson warm_budget "${warm_budget_milliseconds:-null}" \
-    '{schema:"deployshuttle-vps-e2e/v2",status:$status,created_at:$created_at,phase:$phase,host:$host,domain:$domain,source_commit:$source_commit,source_sha256:$source_sha256,binary_sha256:$binary_sha256,helper_sha256:$helper_sha256,exit_code:$exit_code,cold_deploy_milliseconds:$cold,warm_deploy_milliseconds:$warm,warm_budget_milliseconds:$warm_budget}' >"$evidence"
+    '{schema:"shuttle-vps-e2e/v2",status:$status,created_at:$created_at,phase:$phase,host:$host,domain:$domain,source_commit:$source_commit,source_sha256:$source_sha256,binary_sha256:$binary_sha256,helper_sha256:$helper_sha256,exit_code:$exit_code,cold_deploy_milliseconds:$cold,warm_deploy_milliseconds:$warm,warm_budget_milliseconds:$warm_budget}' >"$evidence"
   exit "$result"
 }
 trap record_evidence EXIT
@@ -94,7 +94,7 @@ const release = readFileSync(new URL('./release.txt', import.meta.url), 'utf8').
 createServer((request, response) => {
   if (request.url === '/' || request.url === '/health') {
     response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
-    response.end(`deploy-shuttle:${release}\n`)
+    response.end(`shuttle:${release}\n`)
     return
   }
   response.writeHead(404).end('not found\n')
@@ -104,7 +104,7 @@ EOF
 printf 'cold-%s\n' "$(date -u +%Y%m%dT%H%M%SZ)" >"$work/release.txt"
 
 phase=setup
-if [ "${DEPLOYSHUTTLE_SKIP_SETUP:-0}" != 1 ]; then
+if [ "${SHUTTLE_E2E_SKIP_SETUP:-0}" != 1 ]; then
   printf 'e2e-vps: verified setup preflight\n'
   (cd "$work" && "$binary" setup --target "root@$host" --expected-host-key "$expected_host_key" --public-key "$public_key" --helper-binary "$helper" --dry-run)
   printf 'e2e-vps: converging fresh VPS\n'
@@ -155,7 +155,7 @@ deploy_and_measure warm "$warm_budget_milliseconds"
 warm_milliseconds=$deploy_milliseconds
 
 actual_body=$(curl -fsS --max-time 10 "https://$domain/health" | tr -d '\n')
-[ "$actual_body" = "deploy-shuttle:$expected_body" ] || die "public response does not match the promoted release"
+[ "$actual_body" = "shuttle:$expected_body" ] || die "public response does not match the promoted release"
 (cd "$work" && "$binary" status)
 
 phase=completed

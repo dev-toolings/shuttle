@@ -220,7 +220,7 @@ func TestResolveClientTargetRequiresOneIdentityWithIdentitiesOnly(t *testing.T) 
 	}
 }
 
-func TestAuthMethodsUsesDeployShuttleKey(t *testing.T) {
+func TestAuthMethodsUsesShuttleKey(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("SSH_AUTH_SOCK", "")

@@ -94,7 +94,7 @@ func TestDockerBuildxCommandPersistsEphemeralRunCachePerApplication(t *testing.T
 		"127.0.0.1:51234/demo-api:abc123",
 		"Dockerfile",
 		"127.0.0.1:51234/demo-api:buildcache",
-		"/cache/deploy-shuttle/buildkit/demo",
+		"/cache/shuttle/buildkit/demo",
 		true,
 		nil,
 		".",
@@ -103,8 +103,8 @@ func TestDockerBuildxCommandPersistsEphemeralRunCachePerApplication(t *testing.T
 		"buildx", "build", "--builder", "shuttle-demo-run-builder", "--load", "--pull", "--provenance=false",
 		"-t", "127.0.0.1:51234/demo-api:abc123", "-f", "Dockerfile",
 		"--cache-from", "127.0.0.1:51234/demo-api:buildcache",
-		"--cache-from", "type=local,src=/cache/deploy-shuttle/buildkit/demo",
-		"--cache-to", "type=local,dest=/cache/deploy-shuttle/buildkit/demo,mode=max",
+		"--cache-from", "type=local,src=/cache/shuttle/buildkit/demo",
+		"--cache-to", "type=local,dest=/cache/shuttle/buildkit/demo,mode=max",
 		"--build-arg", "BUILDKIT_INLINE_CACHE=1", ".",
 	}
 	if !slices.Equal(args, want) {

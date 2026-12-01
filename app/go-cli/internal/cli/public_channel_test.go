@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/release"
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/version"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/release"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/version"
 )
 
 func TestPublicChannelDefaultOrigin(t *testing.T) {

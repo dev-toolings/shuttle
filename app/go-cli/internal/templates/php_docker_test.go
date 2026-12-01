@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -54,7 +55,7 @@ func TestPHPDockerfilesUseFrankenPHPPHP2ShellRelease(t *testing.T) {
 				t.Fatal("production Dockerfile must not use the former serversideup runtime")
 			}
 			for _, required := range []string{
-				"FROM composer/composer:2-bin AS composer",
+				"FROM __SHUTTLE_COMPOSER_IMAGE__ AS composer",
 				"FROM base AS extensions",
 				"COPY --from=composer /composer /usr/local/bin/composer",
 				"COPY --from=extensions /usr/local/lib/php/extensions",
@@ -418,8 +419,11 @@ type phpDockerfileCase struct {
 }
 
 func phpDockerfileCases() map[string]phpDockerfileCase {
-	const laravelInstall = "RUN composer install --prefer-dist --no-dev --no-autoloader --no-scripts --no-progress"
-	const symfonyInstall = "RUN composer install --no-cache --prefer-dist --no-dev --no-autoloader --no-scripts --no-progress"
+	// Both frameworks keep Composer's download cache in a BuildKit cache mount:
+	// a bare install, or --no-cache, downloads every package again each time
+	// composer.lock moves.
+	const laravelInstall = "RUN --mount=type=cache,target=/tmp/composer-cache,sharing=locked \\\n    COMPOSER_CACHE_DIR=/tmp/composer-cache composer install --prefer-dist --no-dev --no-autoloader --no-scripts --no-progress"
+	const symfonyInstall = laravelInstall
 	laravelLocks := "COPY --link composer.json composer.lock ./"
 	symfonyLocks := "COPY --link composer.json composer.lock symfony.lock ./"
 	symfonyBefore := []string{"ENV APP_ENV=prod", `RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"`}
@@ -607,6 +611,95 @@ func TestPHPProductionStageCopiesVendorBeforeTheApplicationTree(t *testing.T) {
 				if !strings.Contains(prod[treeAt:], "COPY --from=assets /app/public/build /app/public/build") {
 					t.Error("the asset copy must stay unchanged, after the application tree")
 				}
+			}
+		})
+	}
+}
+
+// TestPHPProductionStagesCacheOnlyHashedAssets pins the browser cache header of
+// both PHP images. It is "immutable" for a year, so sending it for a file whose
+// name does not carry a content hash would leave browsers on a stale copy that
+// no deploy can replace: each matcher must keep its directory, its manifest and
+// its hashed-name condition. The block also has to sit before the application
+// copy, and its here-document must stay quoted or "$" would be expanded.
+func TestPHPProductionStagesCacheOnlyHashedAssets(t *testing.T) {
+	for name, testCase := range phpDockerfileCases() {
+		t.Run(name, func(t *testing.T) {
+			prod := testCase.body[strings.LastIndex(testCase.body, " AS prod\n"):]
+			cacheAt := strings.Index(prod, phpHashedAssetCache)
+			if cacheAt < 0 {
+				t.Fatal("prod must carry the hashed asset cache block")
+			}
+			if cacheAt > strings.Index(prod, "COPY --link --from=app-tree /app /app") {
+				t.Error("the cache block does not read /app and must stay before the application copy")
+			}
+		})
+	}
+	for _, required := range []string{
+		"COPY <<'EOF' /etc/frankenphp/shuttle-static-cache.caddy\n",
+		`ENV CADDY_SERVER_EXTRA_DIRECTIVES="import /etc/frankenphp/shuttle-static-cache.caddy"`,
+		"\tpath /assets/*\n\tfile /assets/manifest.json\n\tpath_regexp ",
+		"\tpath /build/assets/*\n\tfile /build/manifest.json /build/.vite/manifest.json\n\tpath_regexp ",
+	} {
+		if !strings.Contains(phpHashedAssetCache, required) {
+			t.Errorf("hashed asset cache block lost %q", required)
+		}
+	}
+	if strings.Count(phpHashedAssetCache, "header @shuttle") != 2 || strings.Count(phpHashedAssetCache, `Cache-Control "`) != 2 {
+		t.Error("every Cache-Control header must be bound to one of the two guarded matchers")
+	}
+
+	var expressions []*regexp.Regexp
+	for _, line := range strings.Split(phpHashedAssetCache, "\n") {
+		if expression, found := strings.CutPrefix(line, "\tpath_regexp "); found {
+			expressions = append(expressions, regexp.MustCompile(expression))
+		}
+	}
+	if len(expressions) != 2 {
+		t.Fatalf("expected one hashed-name expression per matcher, got %d", len(expressions))
+	}
+	assetMapper, vite := expressions[0], expressions[1]
+	for path, want := range map[string]bool{
+		"/assets/app-BsdTrfr.js":                                  true,
+		"/assets/styles/app-3c16d9220694c0e56d8648f25e6035e9.css": true,
+		"/assets/plain.css":                                       false,
+		"/assets/manifest.json":                                   false,
+		"/assets/importmap.json":                                  false,
+	} {
+		if assetMapper.MatchString(path) != want {
+			t.Errorf("AssetMapper expression on %s: got %v, want %v", path, !want, want)
+		}
+	}
+	for path, want := range map[string]bool{
+		"/build/assets/app-BRBmoGS9.js": true,
+		"/build/assets/logo.svg":        false,
+		"/build/assets/app.js":          false,
+	} {
+		if vite.MatchString(path) != want {
+			t.Errorf("Vite expression on %s: got %v, want %v", path, !want, want)
+		}
+	}
+}
+
+// TestSymfonyBuilderCompilesAssetMapperAssets pins the step an AssetMapper
+// project needs to serve anything in prod: without asset-map:compile the image
+// has no public/assets and every script and stylesheet answers 404. The step is
+// guarded by importmap.php, installs the vendor packages first, and runs
+// between the kernel warmup it depends on and the move that parks var/cache.
+func TestSymfonyBuilderCompilesAssetMapperAssets(t *testing.T) {
+	for _, name := range []string{"symfony-api", "symfony-monolith"} {
+		t.Run(name, func(t *testing.T) {
+			builder := phpStageBody(t, phpDockerfileCases()[name].body, "FROM deps AS builder\n")
+			const step = "if [ -f importmap.php ]; then\n    bin/console importmap:install\n    bin/console asset-map:compile\nfi\n"
+			stepAt := strings.Index(builder, step)
+			if stepAt < 0 {
+				t.Fatalf("builder must compile AssetMapper assets behind an importmap.php guard:\n%s", builder)
+			}
+			if warmupAt := strings.Index(builder, "bin/console cache:warmup --no-optional-warmers\n"); warmupAt < 0 || warmupAt > stepAt {
+				t.Error("the compile step boots the kernel and must follow the cache warmup")
+			}
+			if parkAt := strings.Index(builder, "mv var/cache/prod var/shuttle-warm-cache/prod"); parkAt < stepAt {
+				t.Error("the compile step must run before var/cache is parked")
 			}
 		})
 	}

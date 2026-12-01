@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/images"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/images"
 )
 
 const (

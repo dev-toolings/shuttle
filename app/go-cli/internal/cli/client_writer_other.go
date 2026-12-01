@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/operationwriters"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/operationwriters"
 )
 
 // runClientWriterOnPlatform refuses on anything but Linux. An untracked

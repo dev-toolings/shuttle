@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dev-toolings/deploy-shuttle/go-cli/internal/rootplan"
-	shuttlessh "github.com/dev-toolings/deploy-shuttle/go-cli/internal/ssh"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	shuttlessh "github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 	gossh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
@@ -143,6 +143,9 @@ func administratorSSHFixture(t *testing.T, handle func(user, command string, std
 }
 
 func TestAdoptionAdministratorSSHFailureGatesHardeningAndRollsBack(t *testing.T) {
+	previousBudget, previousPoll := adoptionLoginProofBudget, adoptionLoginProofPoll
+	adoptionLoginProofBudget, adoptionLoginProofPoll = 50*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { adoptionLoginProofBudget, adoptionLoginProofPoll = previousBudget, previousPoll })
 	for _, failure := range []string{"", "before-sudo", "before-login", "after-sudo"} {
 		t.Run("failure="+failure, func(t *testing.T) {
 			var mu sync.Mutex
