@@ -210,8 +210,16 @@ func deploySwarm(cfg *config.Config, skipBuild bool, dryRun bool, memoryPolicy m
 		return err
 	}
 	parsed, secretNames, secretPayload, buildServices := inputs.parsed, inputs.secretNames, inputs.secretPayload, inputs.buildServices
-
-	output.Header("Found %d services to build: %s", len(buildServices), strings.Join(buildServices, ", "))
+	// Nothing to build means nothing to push either: no builder, no build
+	// runner and no registry tunnel. The deploy goes straight to the signed
+	// stack, whose images are the digests the compose file names.
+	imageOnly := len(buildServices) == 0
+	if imageOnly {
+		skipBuild = true
+		output.Header("No services to build: every image is pinned by digest")
+	} else {
+		output.Header("Found %d services to build: %s", len(buildServices), strings.Join(buildServices, ", "))
+	}
 	output.Detail("Strategy: swarm (docker stack deploy with rolling updates)")
 	// Advice, never a refusal: a budget the project wrote itself that is too short
 	// for this stack's own healthchecks. The shipped defaults never trigger it.
@@ -225,7 +233,7 @@ func deploySwarm(cfg *config.Config, skipBuild bool, dryRun bool, memoryPolicy m
 		return err
 	}
 	var remoteBuild *ssh.BuildRunner
-	if cfg.Build.UsesSSH() {
+	if cfg.Build.UsesSSH() && !imageOnly {
 		remoteBuild, err = newSSHBuildRunner(cfg, group, host)
 		if err != nil {
 			return err
@@ -339,7 +347,7 @@ func deploySwarm(cfg *config.Config, skipBuild bool, dryRun bool, memoryPolicy m
 		}
 	}
 	registryAddr := "127.0.0.1:5000"
-	if !dryRun {
+	if !dryRun && !imageOnly {
 		localRegistryPort, err := allocateLoopbackPort()
 		if err != nil {
 			return fmt.Errorf("allocate registry tunnel port: %w", err)
@@ -412,7 +420,11 @@ func deploySwarm(cfg *config.Config, skipBuild bool, dryRun bool, memoryPolicy m
 				return err
 			}
 		}
-		fmt.Println("\n[dry-run] Would build, push through a verified SSH tunnel, and deploy via Swarm")
+		if imageOnly {
+			fmt.Println("\n[dry-run] Would deploy the pinned images via Swarm (nothing to build or push)")
+		} else {
+			fmt.Println("\n[dry-run] Would build, push through a verified SSH tunnel, and deploy via Swarm")
+		}
 		fmt.Printf("[dry-run] Version: %s\n", version)
 		// The printed stack is the stack a real deploy would apply: the derived
 		// secret names are in it, and no value ever is.
@@ -1109,8 +1121,21 @@ func checkDeployInputs(cfg *config.Config) (deployInputs, error) {
 	if len(cfg.Build.Services) > 0 {
 		buildServices = configuredBuildServices(cfg.Build)
 	}
+	// An application made only of published images (an infrastructure stack
+	// such as Redis plus RabbitMQ) has nothing to build. It is deployable when
+	// every service names its image by digest: that digest is then the release
+	// identity a build would otherwise produce.
 	if len(buildServices) == 0 {
-		return deployInputs{}, fmt.Errorf("no services with build: found in %s", deployComposeFiles(cfg)[0])
+		names := make([]string, 0, len(parsed.Services))
+		for name := range parsed.Services {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if !digestImage.MatchString(strings.TrimSpace(parsed.Services[name].Image)) {
+				return deployInputs{}, fmt.Errorf("no services with build: found in %s, and service %s has no image pinned by digest (image@sha256:...)", deployComposeFiles(cfg)[0], name)
+			}
+		}
 	}
 	return deployInputs{parsed: parsed, secretNames: secretNames, secretPayload: secretPayload, buildServices: buildServices}, nil
 }
