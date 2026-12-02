@@ -1,5 +1,19 @@
 # Shuttle: active changes
 
+## Documentation cleanup
+
+- `docs/release-security.md` is merged into `docs/releasing.md`, which now
+  describes the release as the scripts run it: signed on the maintainer
+  workstation by `scripts/release-publish-local.sh`, with no CI release job.
+- `docs/monitoring-collectors.md` and `docs/monitoring-runtime.md` are merged
+  into `docs/monitoring.md`, without the repeated rules.
+- `docs/helper-migration-integration.md`, an internal work note whose open items
+  are done, is removed.
+- `setup` installs PostgreSQL 18 when it finds no cluster; the configuration
+  guide said 16. Internal process notes, dated source reviews and real-looking
+  sample values are removed from the guides.
+- Every Markdown file is in English.
+
 ## README in English, with a logo
 
 - The README is now in English, in GitHub format, with the Shuttle logo
