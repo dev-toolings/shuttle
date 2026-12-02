@@ -34,5 +34,4 @@ Le point d'entrée du produit reste le [README](../README.md). Le modèle du pro
 
 | Document | Sujet |
 | --- | --- |
-| [releasing.md](releasing.md) | Procédure de release |
-| [release-security.md](release-security.md) | Confiance des releases et reprise des mises à jour |
+| [releasing.md](releasing.md) | Procédure de release, confiance des releases et reprise des mises à jour |
