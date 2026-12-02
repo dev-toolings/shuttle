@@ -1,10 +1,8 @@
 # VPS recovery reconciler
 
-This document is the wiring contract for the SHU3 recovery reconciler that
-runs inside `shuttle-root` on Linux. It replaces process-table substring
-scans and current-digest heuristics. It is not a new orchestration platform.
-ROOT B owns writer implementation, migration, Control, reboot, and the
-helper caller that prints JSON on a nonzero exit.
+This document is the contract of the recovery reconciler that runs inside
+`shuttle-root` on Linux. It replaces process-table substring scans and
+current-digest heuristics. It is not a new orchestration platform.
 
 Deploy recovery keeps a running official, digest-pinned Redis or RabbitMQ
 image when local `Config.Env` versions prove it has the same major and is no
@@ -25,7 +23,7 @@ current slot and the next observation plans no rewrite. The rewrite protects a
 rollback only after the next deploy rotates current into `previous.yml`, since
 rollback deploys that previous slot. A concurrent `docker service update`
 between the final inspect and the current file write remains an accepted race
-window under the 2026-10-27 operator decision. Rollback records keep their
+window. Rollback records keep their
 existing recovery behavior.
 
 The new journal field remains subject to strict decoding. Downgrading the
@@ -52,7 +50,7 @@ succeed, and the stateful-image protections remain in force. This change does
 not alter the separate `operations recover` reconciler or any signed payload
 or journal format.
 
-## Root B hook
+## Closed-writer hook
 
 Production recovery never opens the writer store itself and never assumes
 `Record.Revision` or a generation. The only closed-writer seam is this
@@ -64,10 +62,10 @@ type rootRecoveryWriterReadFunc func(context.Context, coord.Record) (operationwr
 var rootRecoveryWriterReader rootRecoveryWriterReadFunc = readCoordinatedRootWriterState
 ```
 
-ROOT B binds `rootRecoveryWriterReader` to `readCoordinatedRootWriterState`,
-which returns the verified generation, host-key and boot binding, and the
-signed closed inventory for that operation. A nil function is still an
-authentic missing integration dependency: observation then fails closed with:
+`rootRecoveryWriterReader` is bound to `readCoordinatedRootWriterState`, which
+returns the verified generation, host-key and boot binding, and the signed
+closed inventory for that operation. A nil function is a missing dependency:
+observation then fails closed with:
 
 `closed writer reader is not bound: ROOT B must assign rootRecoveryWriterReader`
 
@@ -618,7 +616,7 @@ the frozen nested-snapshot regression test covers both cases and acceptance by
 the current CLI. Do not remove the journal proof to accommodate an older CLI.
 
 An older helper that strictly decodes the full journal record rejects
-`registry_replacement`. The normal candidate admission scan in c762f5f reads
+`registry_replacement`. The normal candidate admission scan reads
 those full records through the retained closed writer inventories and therefore
 refuses that candidate before replacement. The default release-version check
 also refuses a downgrade without `--allow-downgrade`; that flag does not bypass
@@ -655,39 +653,27 @@ replacement intent, which alone never proves container absence or volume identit
 error. Invalid `ExpiresAt` uses the same structured apply-report path.
 The body is never nil unless JSON encoding itself failed. Schema
 `shuttle.recovery-apply/v1` carries the plan fields plus
-`completed_steps`, `error`, and `remaining_recovery`. The helper caller in
-this B worktree already writes that body on stdout through
-`emitRootHelperResult` and keeps the nonzero exit. The parent decoder stays
-strict.
+`completed_steps`, `error`, and `remaining_recovery`. The helper caller writes
+that body on stdout through `emitRootHelperResult` and keeps the nonzero exit.
+The client decoder stays strict.
 
 ## Tests and host isolation
 
 Go tests inject a per-call runtime (reader, filesystem, docker, clock,
 executors). They do not race the production global, do not call real
 Docker, SSH, PostgreSQL or shared `/var`, and do not brute-force unsafe
-helpers. Live VPS and VM recipes stay exclusive to ROOT.
+helpers.
 
-## Honest remaining boundary
+## Known limits
 
-`rootRecoveryWriterReader` is bound to `readCoordinatedRootWriterState` in
-this B worktree. Helper apply JSON on a nonzero exit is already emitted
-outside these owned files.
+Recovery stays fail-closed for missing baseline bytes. The closed baseline
+stores only the C0/P0 hashes, and after slot rotation the disk can hold C1/C0
+with P0 gone. The reconciler selects C0 if those bytes remain in a slot and never
+authorizes an unknown C1, but it cannot invent P0: when `baseline.Previous` is
+still present and its bytes are absent, observation is unsafe with the
+`authorized baseline artifact is absent after rotation` error quoted above.
 
-Production recovery still stays fail-closed for missing baseline bytes:
-closed baseline only stores C0/P0 hashes, and after slot rotation the disk
-can be C1/C0 with P0 gone. This reconciler selects C0 if those bytes remain
-in a slot and will not authorize unknown C1, but it cannot invent P0. When
-baseline.Previous is still present and the bytes are absent, observation is
-unsafe with `authorized baseline artifact is absent after rotation; ROOT B
-must persist baseline bytes before slot replacement`. Full pre/post-rotation
-recovery needs B to fsync baseline artifacts and the signed candidate
-identity before replacing slots.
-
-The pending backup marker is not a B-owned durable recovery proof. If B
-deletes the marker before a crash, captured replica targets are lost and
-later observation can fall back to manifest counts. This lane restores from
-the live marker only.
-
-Writer package implementation, migration, Control, reboot, and caller
-changes outside these three owned files stay out of this lane. No live
-VPS/PVE/install proof is claimed here.
+The pending backup marker is not a durable recovery proof. If the marker is
+deleted before a crash, the captured replica targets are lost and later
+observation can fall back to manifest counts. Recovery restores from the live
+marker only.

@@ -172,15 +172,3 @@ The original application, its database and its volumes remain in service. Recove
 resources are intentionally retained; remove only the exact cluster, systemd
 drop-in, account, volumes, tags and recovery directory named in that report after
 inspection. This initial command does not automate a public production cutover.
-
-## Verification performed during development
-
-The local and cloud archive paths have tests for tampering, truncation, wrong
-signers, unsafe archives, ownership preservation and interrupted cloud publication.
-S3/R2 request ordering is tested with an isolated HTTP service using the AWS SDK.
-Actual provider credentials are not needed for the local path and were not used
-in that test.
-
-The VPS acceptance exercise additionally restores a native PostgreSQL database,
-a Redis volume and the application's images into separate resources. Application
-health and witness data are checked independently of archive checksum validation.

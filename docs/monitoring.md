@@ -199,11 +199,161 @@ the VPS configuration secrets.
 
 An expected backup is degraded when no artifact is present, when the newest
 artifact is older than `max_age_seconds`, or when an encrypted archive lacks a
-committed receipt. The backup lifecycle sidecar records source capture,
-encryption, receipt publication, and optional cloud read-back separately. A
-cloud failure preserves the local encrypted archive and remains visible when
-cloud export was explicitly enabled. An unconfigured cloud destination does
-not alert.
+committed receipt. The lifecycle stages it reads (capture, encryption,
+receipt publication and optional cloud read-back) are described in
+[backup-monitoring.md](backup-monitoring.md).
 
 The existing native PostgreSQL backup timer remains native and is not replaced
 by this monitor. PostgreSQL is never run in Docker.
+
+## What the collectors check
+
+The collectors run read-only checks against the state retained by the root
+helper and the live host. A result is `healthy` only when the required evidence
+was collected and matched the expected configuration. Malformed, empty,
+missing, timed out or unsupported evidence is `unavailable`. An observed
+configuration or health mismatch is `degraded`. A dependency that is absent
+from the expected configuration is `not_applicable`.
+
+Application expectations come from the root-owned
+`/var/lib/shuttle/apps/<app>/current.yml`. The file is parsed with the existing
+YAML parser and read with a bounded adapter. Every expected service must appear
+in the live service roster. The collector compares desired and running
+replicas, the task state, the exact retained image, and container health when a
+healthcheck is declared. An explicit `replicas: 0` is the only case where
+`0/0` is healthy. Redis and RabbitMQ are not applicable only when their service
+is absent from this expected inventory.
+
+PostgreSQL is always treated as a native host service. The configured major and
+cluster name are matched against `pg_lsclusters --no-header`, whose columns are
+`version cluster port status owner datadir logfile`. The collector then checks
+the reported port with `pg_isready` and uses the `datadir` column as the
+PostgreSQL filesystem target; it never starts a PostgreSQL container or changes
+a cluster version.
+
+The shared edge service is exactly `shuttle-edge_caddy` and must report restart
+condition `any`, converged tasks and healthy containers. The registry must be
+running and healthy, use restart policy `always`, and expose exactly
+`127.0.0.1:5000`. Docker port bindings and host listener evidence are both
+checked, so an extra public IPv4, IPv6 or host listener fails the check.
+
+Security requirements activate their corresponding collectors. The collectors
+reuse readiness semantics for Docker-USER, UFW, private SSH rules, effective
+SSH ports and Fail2ban. Installed configuration materializes expected `ops` and
+`deploy` accounts, the SSH listen address and the allowed public TCP ports from
+trusted project settings and the host group. Explicit monitoring settings
+override those defaults. Each required account is probed with one
+comma-separated `sshd -T -C` context (`user`, and `laddr`/`lport` when known).
+The collector does not invent a loopback peer (`host=localhost,addr=127.0.0.1`)
+and does not append `laddr`/`lport` as extra positional arguments. Missing
+client peer identity is reported as not observed. A deploy context cannot
+certify a different operator context. Public SSH operator access is preserved
+and no collector inserts firewall rules, removes bans or changes host services.
+
+UFW evidence must be verbose and complete: `Status: active` plus an explicit
+`Default: deny (incoming), allow (outgoing), deny (routed)` line. Active without
+`Default`, or a permissive `allow (routed)` third field, is not a safe policy.
+Expected public TCP ports come from the access baseline (HTTPS and SSH unless
+SSH is private-interface only). Custom `allowed_tcp_ports` are preserved.
+
+Application task health compares more than the live service spec. Each Running
+task is inspected (JSON `Spec.ContainerSpec.Image`) and must carry the retained
+manifest digest. A service spec that already matches a new digest while an old
+task still runs is degraded. Missing image identity is unavailable, not healthy.
+
+Disk paths are observed filesystems, not labels. `disk.data` keeps the
+application data path and adds the native PostgreSQL data directory from the
+matching `pg_lsclusters --no-header` row when that directory is on a separate
+mount. `disk.images_registry` uses `DockerRootDir` when the images path is
+the default. Registry storage is selected only by destination
+`/var/lib/registry`; a preceding config bind is ignored. Failed or missing
+mount inspection emits `disk.images_registry.volume` as `unavailable` instead
+of dropping the target. Those inventory commands run inside `runCheck` so a
+stalled `pg_lsclusters` or Docker inspect cannot outlive the check timeout.
+BuildKit laptop and remote cache are outside VPS scope: `disk.cache` is
+`not_applicable` with not-observed evidence, never healthy because
+`/var/cache` has free space. Custom explicit disk paths and thresholds are
+preserved. An unknown path is unavailable.
+
+## Runtime guarantees
+
+The monitoring cycle has one deadline derived from `timeout_seconds` and
+`interval_seconds`. It is capped at two minutes. Collection receives four
+fifths of that budget. Installed local and external entry points pass this
+same context through collection and incident processing. A timed out collector
+becomes `unavailable`, and the dated partial report remains available to the
+caller.
+
+Collector reads are separate from Shuttle-owned runtime files. The default
+collector reader opens an ordinary host path with `O_NOFOLLOW|O_NONBLOCK`,
+accepts a regular file at its existing mode and owner, reads a bounded body,
+and never creates, chmods or repairs the parent directory or the file. Private
+`0700` directories and `0600` files apply only to paths Shuttle owns and
+writes: incident state, its lock, the delivery log, maintenance, the episode
+archive, and approved root secret files.
+
+Runtime ancestors must be owned by root or the process EUID. Group or world
+writable ancestors are rejected even when owned by root or the EUID. Trusted
+root or EUID ancestors that are not group or world writable, including `0755`
+intermediates, are accepted. Only the Shuttle-owned runtime directory itself
+must be EUID-owned mode `0700`. The only writable-ancestor exception is a
+descriptor-verified root-owned sticky temporary directory. That exception does
+not apply to its descendants, and it does not accept an arbitrary sticky
+`01777` directory. The next components after that sticky root must still be
+EUID or root owned and not group or world writable. Foreign-owned directories
+are rejected, including a replaceable `0755` parent. Operations stay on opened
+`os.OpenRoot` descriptors for the whole lock, read, write, rename and sync
+sequence, so an ancestor swap cannot redirect another process onto the held
+lock identity. FIFO, socket and device paths fail promptly for state, lock,
+secret, maintenance and log files.
+
+Incident processing for a canonical `incidents.json` path admits at most one
+in-process transaction. The worker owns begin, open, flock, load, transitions,
+authorized notifications, persistence and `session.Close`. The caller waits for
+a buffered result or its context. A timeout returns an independent copy of the
+collected report and a typed `transaction_timeout` or
+`persistence_unconfirmed` error. It does not unlock or close the worker
+descriptors. The worker keeps the flock until I/O and cleanup finish, starts
+no new notifications after cancel, and persists already delivered
+acknowledgements. Durability is unconfirmed when a rename may have succeeded.
+This bound is in-process: it does not promise a goroutine survives CLI exit.
+
+Incident state is protected by an application-specific `incidents.json.lock`.
+The lock covers the complete read, state transition, notification delivery, and
+state save sequence. It waits for at most 30 seconds. Each successful
+notification acknowledgement is saved before the next event is attempted, so
+an interruption can replay only the event whose acknowledgement was not saved.
+Every incident and recovery event carries its episode ID. The notification ID
+is stable for the application, check, event kind, and episode ID. Receivers must
+deduplicate by that ID because the crash window between acknowledgement and
+persistence is intentionally at-least-once.
+
+A failure must remain debounced across cycles. A healthy observation records a
+recovery candidate but does not discard it before the positive debounce ends.
+An incident is persisted and delivered before its recovery. A maintenance
+window suppresses expected delivery while retaining the candidate, and clearing
+or expiring the window allows the pending incident and recovery to proceed.
+After a recovery is acknowledged, later healthy cycles preserve the completed
+transition and do not enqueue it again. Starting a new failure episode retains
+unacknowledged events for the old episode and creates an independent episode
+identity. An acknowledgement for one episode cannot update another episode.
+
+Active incident state stays readable. Status shares `schema`, `updated_at`,
+`incidents`, `pending`, `maintenance_until` and `last_report`. Fully
+acknowledged recovered historical episodes are appended to
+`incidents-archive.jsonl` in the same private directory, idempotently by
+`check_id` and `episode_id`, then removed from the active `episodes` map.
+The archive is a readable JSONL file of the shared status fields `check_id`,
+`episode_id`, `state`, `first_seen`, `last_seen`, `incident_sent` and
+`recovery_sent`. Duplicate archive records are not rewritten. Unacknowledged
+events and the current per-check incident stay in `incidents.json`. A save
+that would exceed the 1 MiB reader limit, including the trailing newline,
+fails before commit. There is no destructive purge.
+
+Runtime state and delivery failure paths are absolute, private paths. Existing
+symlinks, unsafe ancestors, reserved state names, and writable foreign
+ancestors are rejected. State, maintenance and secret reads are bounded and
+reject FIFOs, sockets, devices and directories after descriptor metadata is
+checked. Failure logs contain only event metadata and a generic delivery
+error. URLs, credentials, command output, and raw configuration errors are not
+written to reports or logs.

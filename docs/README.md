@@ -1,39 +1,36 @@
-# Documentation de Shuttle
+# Shuttle documentation
 
-Le point d'entrée du produit reste le [README](../README.md). Le modèle du produit se trouve dans [`adr/`](adr/0001-apache-2.0.md).
+The product entry point is the [README](../README.md). Product decisions are
+recorded in [`adr/`](adr/).
 
-## Configurer et déployer
+## Configure and deploy
 
-| Document | Sujet |
+| Document | Topic |
 | --- | --- |
-| [configuration.md](configuration.md) | Référence de `config.json` |
-| [build-runners.md](build-runners.md) | Build local ou sur un runner distant |
-| [existing-stack.md](existing-stack.md) | Mise à jour d'une stack Swarm gérée par la plateforme |
-| [hashvault.md](hashvault.md) | Backend de secrets Hashvault |
-| [image-security.md](image-security.md) | Versions stables et diagnostics de vulnérabilités optionnels |
+| [configuration.md](configuration.md) | `config.json` reference |
+| [build-runners.md](build-runners.md) | Local builds or builds on a remote runner |
+| [existing-stack.md](existing-stack.md) | Upgrading a Swarm stack owned by the platform |
+| [hashvault.md](hashvault.md) | Hashvault secrets backend |
+| [image-security.md](image-security.md) | Stable versions and optional vulnerability diagnostics |
 
-## Exploiter
+## Operate
 
-| Document | Sujet |
+| Document | Topic |
 | --- | --- |
-| [operations.md](operations.md) | Opérations durables, reprise et frontières d'exécution |
-| [check-catalog.md](check-catalog.md) | Contrôles de `shuttle doctor` |
-| [backups.md](backups.md) | Sauvegardes applicatives et restauration isolée |
-| [backup-monitoring.md](backup-monitoring.md) | Suivi du cycle de vie des sauvegardes |
-| [monitoring.md](monitoring.md) | Surveillance continue |
-| [monitoring-collectors.md](monitoring-collectors.md) | Collecteurs de la surveillance |
-| [monitoring-runtime.md](monitoring-runtime.md) | Garanties d'exécution de la surveillance |
+| [operations.md](operations.md) | Durable operations, recovery and execution boundaries |
+| [check-catalog.md](check-catalog.md) | `shuttle doctor` checks |
+| [backups.md](backups.md) | Application backups and isolated restore |
+| [backup-monitoring.md](backup-monitoring.md) | Backup lifecycle tracking |
+| [monitoring.md](monitoring.md) | Continuous monitoring, collectors and runtime guarantees |
 
-## Contrats internes
+## Internal contracts
 
-| Document | Sujet |
+| Document | Topic |
 | --- | --- |
-| [operations-recovery.md](operations-recovery.md) | Réconciliateur de reprise dans `shuttle-root` |
-| [helper-migration-integration.md](helper-migration-integration.md) | Migration du helper root |
+| [operations-recovery.md](operations-recovery.md) | Recovery reconciler inside `shuttle-root` |
 
-## Publier
+## Release
 
-| Document | Sujet |
+| Document | Topic |
 | --- | --- |
-| [releasing.md](releasing.md) | Procédure de release |
-| [release-security.md](release-security.md) | Confiance des releases et reprise des mises à jour |
+| [releasing.md](releasing.md) | Release procedure, release trust and update recovery |

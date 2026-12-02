@@ -38,7 +38,7 @@ with previous releases.
     "web": {"port": 3000, "healthcheck": {"type": "http", "path": "/health"}}
   },
   "database": {
-    "version": 16,
+    "version": 18,
     "backup": {"mode": "local", "retention": 7},
     "roles": [{"name": "demo"}],
     "databases": [{"name": "demo", "owner": "demo"}]
@@ -124,7 +124,7 @@ the user allowed to deploy.
   "app": "demo",
   "domain": "app.staging.example.com",
   "server": { "host": "203.0.113.3", "user": "bob", "port": 22,
-              "host_key": "SHA256:PN6Mtv/scCozb87ZBUr24B/HMDTR6PdM+5O7KT4RTlQ" },
+              "host_key": "SHA256:..........................................." },
   "deploy": { "strategy": "compose", "compose_files": ["deploy/compose.yml"],
               "primary_service": "web", "edge_proxy": true,
               "prune_build_cache": "all", "compose": { "project": "shuttle-demo" } },
@@ -440,9 +440,11 @@ application. A recorded derived role still has its password re-synchronised on
 every deploy. On an adopted host whose PostgreSQL you manage yourself, that
 would reset a live credential, so leave the `database` block out entirely.
 `setup` still converges the cluster: with no declared version it adopts the
-single supported cluster it finds under `/etc/postgresql`, installs 16 if it
-finds none, and refuses to guess if it finds several, asking you to name one
+single supported cluster it finds under `/etc/postgresql`, installs 18 (the
+default) if it finds none, and refuses to guess if it finds several, asking you to name one
 with `database.version`.
+
+### Registry cache
 
 `retention.registry_cache` caps the VPS registry volume and is enforced there by
 the root helper after every promotion: stale release manifests are deleted, the
@@ -459,6 +461,8 @@ local cache eviction; `min` exports only the layers of the final image. Choose
 `min` when the intermediate stage is rebuilt on every commit anyway (`COPY . .`
 then a framework build): max mode then compresses and uploads that whole stage
 through the tunnel on each deploy for a cache no later build can hit.
+
+### Setup and deploy budgets
 
 `setup.slo_seconds` is the budget `shuttle setup` measures itself against, not a
 gate. A host that converges exits zero whatever the clock says, with a warning
@@ -508,6 +512,8 @@ must not exceed the total one, because every internal wait a promotion performs
 is sized as a share of it. Passwords are never valid JSON
 values; managed credentials are generated on the VPS and stored as secrets.
 
+### Laravel `APP_KEY`
+
 Under the `laravel` preset, `APP_KEY` is not an ordinary secret: it must reach
 the primary service as an environment variable, because that is the only form
 the framework boots with, and anything else is refused. Under every other preset
@@ -530,6 +536,8 @@ An existing configuration that still uses `secrets.backend: swarm` keeps the
 encrypted local store: `openssl rand -base64 32 | sed 's/^/base64:/' | shuttle secrets set APP_KEY --stdin`.
 Retain an existing key; generating a replacement can invalidate sessions and
 prevent decryption of previously encrypted application data.
+
+### First certificate and `edge_proxy`
 
 The application domain must resolve directly to the VPS before deployment.
 Caddy obtains and renews certificates through standard ACME HTTP validation.
@@ -656,12 +664,12 @@ network and one set of secrets. `caddy.host_routes` adds further hostnames to
 the same application, each proxied to a service of that stack:
 
 ```json
-"domain": "domebao.com",
+"domain": "example.com",
 "deploy": { "primary_service": "frontend" },
 "caddy": {
   "host_routes": [
-    { "host": "api.domebao.com", "service": "api", "port": 8005, "health_path": "/api/v1/health" },
-    { "host": "bo.domebao.com", "service": "api", "port": 8005,
+    { "host": "api.example.com", "service": "api", "port": 8005, "health_path": "/api/v1/health" },
+    { "host": "bo.example.com", "service": "api", "port": 8005,
       "path_routes": [ { "path": "/app/*", "service": "reverb", "port": 8086 } ] },
     { "host": "umami.example.com", "service": "umami", "port": 3000,
       "headers": { "X-Robots-Tag": "noindex" } }
@@ -669,8 +677,8 @@ the same application, each proxied to a service of that stack:
 }
 ```
 
-Here `domebao.com` reaches `frontend:3011` as the domain always did, while
-`api.domebao.com` and `bo.domebao.com` reach `api:8005`; on the back office,
+Here `example.com` reaches `frontend:3011` as the domain always did, while
+`api.example.com` and `bo.example.com` reach `api:8005`; on the back office,
 `/app/*` goes to `reverb:8086` first and everything else falls through to the
 API. Each host has its own `path_routes` and `headers`, with the same rules as
 `caddy.path_routes` and `caddy.headers`; the domain's do not carry over. The TLS
@@ -709,13 +717,13 @@ must still set `basic_auth: true` to import the shared users.
 "caddy": {
   "basic_auth": {
     "users": [
-      { "username": "domebao", "hash": "$2a$14$k3Z7GEBmEg8Go2bSKa6pHeI6zP6Y2kYq6E3gYsO4Q0ZK0KZ6mQ9pW" }
+      { "username": "admin", "hash": "$2a$14$..." }
     ]
   },
   "domain_basic_auth": false,
   "host_routes": [
-    { "host": "bo.domebao.com", "service": "api", "port": 8005, "basic_auth": true },
-    { "host": "api.domebao.com", "service": "api", "port": 8005 }
+    { "host": "bo.example.com", "service": "api", "port": 8005, "basic_auth": true },
+    { "host": "api.example.com", "service": "api", "port": 8005 }
   ]
 }
 ```
@@ -727,8 +735,8 @@ rather than writing a half-gated site. Usernames match `[a-z0-9_.-]{1,64}`.
 
 A host route carries the same gate when it says `"basic_auth": true`; it cannot
 declare users of its own, and asking for the gate when `caddy.basic_auth` has
-no user is refused. Here `bo.domebao.com` prompts for the same login as the
-domain while `api.domebao.com` stays open.
+no user is refused. Here `bo.example.com` prompts for the same login as the
+domain while `api.example.com` stays open.
 
 `caddy.basic_auth.public_paths` lists paths served without the gate, for the
 files a browser fetches without credentials whatever the page holds: a PWA
@@ -738,7 +746,7 @@ answers each one with a new password prompt, so a gated PWA prompts in a loop.
 
 ```json
 "basic_auth": {
-  "users": [{ "username": "hdv", "hash": "$2a$10$..." }],
+  "users": [{ "username": "admin", "hash": "$2a$10$..." }],
   "public_paths": ["/manifest.webmanifest", "/sw.js", "/offline", "/_next/static/*"]
 }
 ```

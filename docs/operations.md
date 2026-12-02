@@ -14,8 +14,7 @@ The Go tests use temporary journal roots and mocked or local
 process seams. They prove locking, identity, freshness, fsync ordering, plan
 confirmation, and JSON protocol behavior. They do not prove full data-content
 persistence, external availability, real SSH reachability, or a live VPS
-recovery. Those require the separate integration lot and the parent-owned live
-recipe.
+recovery.
 
 ## Coordinated maintenance and recovery
 
@@ -113,33 +112,12 @@ journal, or whose bytes hash to anything else, is still an unknown artifact
 and recovery refuses it. Records written before this field existed are read
 and recovered as before.
 
-For `deploy` recovery, Redis and RabbitMQ are checked against the running
-Swarm service before a reapply is planned. When local image metadata proves
-that the live official image with a valid digest is the same major and no older
-than the retained image, recovery keeps the live reference and uses its digest
-for convergence. Versions come from each image's `Config.Env`; dry-run never
-pulls from a registry. Major changes, unofficial or missing-digest references, and
-unreadable local image versions block reapply for manual recovery. The
-substitution changes the materialized recovery copy. When the selected retained
-manifest is the on-disk `current.yml`, recovery also records the exact rewritten
-file digest in `recovery_current_manifest_sha256` before atomically replacing
-only the kept image value bytes in `current.yml`, then syncs its directory.
-`previous.yml` is not changed. The deploy's `current_manifest_sha256` remains
-the proof for the artifact written by the failed deploy. Recovery accepts the
-rewritten current slot only when its full digest matches either that original
-proof or the same record's recovery proof. Another digest, including a
-one-byte difference, remains unknown and refused. A baseline manifest loaded
-from its archive instead of the on-disk current slot is not copied into that
-slot.
-
-The action journals its digest before rename and replays the same rewrite after
-a crash in that interval. Once the rename completes, a new observation selects
-the rewritten current manifest and plans no rewrite. The executor repeats the
-infrastructure decision before writing. A concurrent `docker service update`
-between the last inspect and the write remains an accepted race window. The
-rewritten current manifest protects a later rollback only after the next deploy
-rotates it into `previous.yml`, because rollback applies `previous.yml`.
-Rollback recovery itself keeps its existing behavior.
+For `deploy` recovery, a running official Redis or RabbitMQ image of the same
+major and no older than the retained one is kept, and `current.yml` is
+rewritten to that digest under a second journaled digest. Major changes,
+unofficial or missing-digest references and unreadable image versions block
+the reapply for manual recovery. The exact rules, journal fields and crash
+windows are in [operations-recovery.md](operations-recovery.md).
 
 The new journal field is decoded strictly. Downgrading the helper to a version
 that predates this field is unsupported. An older CLI also cannot decode the
@@ -393,25 +371,12 @@ The signed stack remains the only application deployment input to the helper.
 
 Docker documents the daemon flag as "Set no-new-privileges by default for new
 containers": [dockerd reference](https://docs.docker.com/reference/cli/dockerd/).
-The flag first appears in [Docker 17.06.0-ce config_unix.go, line 49](https://github.com/moby/moby/blob/v17.06.0-ce/cmd/dockerd/config_unix.go#L49)
-(absent in 17.05). This is the mechanism's minimum version, not a supported
-Shuttle installation target; setup resolves the current stable package.
-Verified against official Docker 29.9.3 source on 05-11-2026:
-
-- [Swarm executor adapter.go:328](https://github.com/moby/moby/blob/docker-v29.9.3/daemon/cluster/executor/container/adapter.go#L328)
-  calls `CreateManagedContainer`; [create.go:44](https://github.com/moby/moby/blob/docker-v29.9.3/daemon/create.go#L44)
-  uses the same container creation path as ordinary containers.
-- [container.go:207](https://github.com/moby/moby/blob/docker-v29.9.3/daemon/container.go#L207)
-  parses the security options; [daemon_unix.go:198](https://github.com/moby/moby/blob/docker-v29.9.3/daemon/daemon_unix.go#L198)
-  initializes `NoNewPrivileges` from daemon configuration, and
-  [oci_linux.go:1050](https://github.com/moby/moby/blob/docker-v29.9.3/daemon/oci_linux.go#L1050)
-  applies it to the runtime specification.
-- [info.go:225](https://github.com/moby/moby/blob/docker-v29.9.3/daemon/info.go#L225)
-  exposes the effective default as `name=no-new-privileges` in `SecurityOptions`.
-  `doctor --strict` checks this live value, never the YAML or daemon.json.
-- [reload.go:94](https://github.com/moby/moby/blob/docker-v29.9.3/daemon/reload.go#L94)
-  copies the current configuration and only updates reloadable settings;
-  `NoNewPrivileges` is not among them. A daemon restart is required.
+The flag exists since Docker 17.06; setup installs the current stable package.
+Swarm tasks are created through the same container path as ordinary containers,
+so the daemon default applies to them. Docker exposes the effective default as
+`name=no-new-privileges` in `docker info` `SecurityOptions`, and
+`doctor --strict` checks that live value, never the YAML or `daemon.json`. The
+setting is not reloadable: a daemon restart is required.
 
 For an existing host, schedule maintenance: merge the setting into the existing
 Docker configuration, validate it with `dockerd --validate --config-file

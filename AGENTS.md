@@ -1,51 +1,50 @@
-# Shuttle : regles du projet
+# Shuttle: project rules
 
-## Versions et securite des composants
+## Component versions and security
 
-Ces regles s'appliquent aux nouvelles installations, aux configurations generees,
-aux images par defaut et aux mises a jour des dependances de Shuttle.
+These rules apply to new installations, generated configurations, default images
+and updates of Shuttle's dependencies.
 
-- PostgreSQL est toujours installe nativement sur l'hote et gere par systemd.
-  Ne jamais proposer ou installer PostgreSQL dans Docker, y compris pour une
-  recette de restauration. Sa configuration doit etre adaptee a la production :
-  acces prive, SCRAM, droits restreints, sauvegardes et ordre de demarrage verifie.
-- PostgreSQL n'a pas de branche officiellement appelee LTS. Pour une nouvelle
-  installation, utiliser la derniere majeure stable supportee et son dernier
-  correctif mineur, depuis le depot officiel signe. Verifier la politique de
-  support avant d'actualiser le defaut. Reference verifiee le 2026-09-13 : 18.6.
-  Exclure les versions beta et RC.
-- Ne pas transformer une mise a jour de configuration en migration majeure
-  implicite d'une base existante. Conserver la compatibilite des sauvegardes
-  et restaurer leur majeure source ; une migration majeure se prepare et se teste.
-- Docker Engine, Redis, RabbitMQ, Caddy, le registre et les autres composants
-  conteneurises doivent utiliser leur derniere version stable officielle,
-  resolue a chaque setup et deploy. Resoudre la version puis conserver le digest exact
-  dans le deploiement. Un tag mutable `latest` seul ne constitue jamais une
-  identification de l'image executee.
-- Les scans CVE sont des diagnostics optionnels. Ils ne bloquent ni installation,
-  ni mise a jour, ni deploiement, et ne demandent pas d'exception operateur.
-  Lorsqu'un scan est demande, conserver son rapport date et son identite d'image.
-  Un scan absent ou echoue ne vaut pas un resultat sain. Cette decision du
-  2026-09-13 remplace l'ancienne obligation de scan et de refus sur CVE.
-- Conserver les images necessaires au rollback. Ne pas changer la majeure d'un
-  service stateful existant sans verifier la compatibilite de ses donnees.
+- PostgreSQL is always installed natively on the host and managed by systemd.
+  Never propose or install PostgreSQL in Docker, not even for a restore recipe.
+  Its configuration must fit production: private access, SCRAM, restricted
+  rights, backups and a verified start order.
+- PostgreSQL has no branch officially called LTS. For a new installation, use the
+  latest supported stable major and its latest minor patch, from the signed
+  official repository. Check the support policy before updating the default.
+  Reference checked on 2026-09-13: 18.6. Exclude beta and RC versions.
+- Never turn a configuration update into an implicit major migration of an
+  existing database. Keep backups compatible and restore their source major; a
+  major migration is prepared and tested.
+- Docker Engine, Redis, RabbitMQ, Caddy, the registry and the other containerized
+  components must use their latest official stable version, resolved at every
+  setup and deploy. Resolve the version, then keep the exact digest in the
+  deployment. A mutable `latest` tag alone never identifies the image that runs.
+- CVE scans are optional diagnostics. They block no installation, update or
+  deployment, and need no operator exception. When a scan is requested, keep its
+  dated report and its image identity. A missing or failed scan is not a healthy
+  result. This decision of 2026-09-13 replaces the former mandatory scan and CVE
+  refusal.
+- Keep the images needed for rollback. Do not change the major of an existing
+  stateful service without checking the compatibility of its data.
 
-References :
+References:
 - https://www.postgresql.org/support/versioning/
 - https://docs.docker.com/scout/quickstart/
 
-## Sauvegardes
+## Backups
 
-L'export cloud est optionnel. Sans cloud, conserver une archive chiffree dans le
-repertoire choisi. Les destinations cloud prises en charge sont AWS S3 et
-Cloudflare R2. Les identifiants viennent de l'environnement ou du mecanisme de
-credentials du SDK, jamais de config.json, des journaux ou du depot Git.
-Une restauration de test doit utiliser des ressources isolees et ne doit pas
-remplacer les bases, volumes, comptes ou services en production.
+Cloud export is optional. Without cloud, keep an encrypted archive in the chosen
+directory. The supported cloud destinations are AWS S3 and Cloudflare R2.
+Credentials come from the environment or the SDK credentials mechanism, never
+from config.json, logs or the Git repository. A test restore must use isolated
+resources and must not replace production databases, volumes, accounts or
+services.
 
-## Travail dans ce depot
+## Working in this repository
 
-Preserver les modifications deja presentes dans l'arbre de travail. Pour lancer
-le CLI compile depuis ces sources, utiliser `make install`, jamais `shuttle update`.
-A chaque changement utilisateur, mettre a jour CHANGELOG.md (en tete) et
-README.md, en anglais, et lancer les tests adaptes. Depuis app/go-cli, lancer gofmt -l ., go vet ./... et go test ./....
+Preserve changes already present in the working tree. To run the CLI built from
+these sources, use `make install`, never `shuttle update`. Write every Markdown
+file in English. With every user-facing change, update CHANGELOG.md (at the top)
+and README.md, and run the matching tests. From app/go-cli, run `gofmt -l .`,
+`go vet ./...` and `go test ./...`.
