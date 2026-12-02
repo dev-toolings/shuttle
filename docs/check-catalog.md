@@ -1,32 +1,32 @@
-# Catalogue `doctor`
+# `doctor` check catalog
 
-`shuttle doctor` audite le VPS via un plan Ed25519 court et signé. L’utilisateur
-`deploy` ne reçoit jamais l’accès au socket Docker. Tous les contrôles sont
-exécutés sur le VPS via un plan signé et sans jeton d’infrastructure externe.
+`shuttle doctor` audits the VPS through a short signed Ed25519 plan. The
+`deploy` user never gets access to the Docker socket. Every check runs on the
+VPS through a signed plan, without any external infrastructure token.
 
-`doctor --strict` échoue dès qu’un contrôle actif est en échec ou sans preuve.
+`doctor --strict` fails as soon as an active check fails or lacks evidence.
 
-## Contrôles actifs
+## Active checks
 
-| Catégorie | Contrat vérifié |
+| Category | Verified contract |
 | --- | --- |
-| Système | Ubuntu 24.04 ou Debian 13, disque, mémoire, horloge, mises à jour, reboot requis, unités défaillantes, AppArmor, Fail2ban et désactivation LLMNR/mDNS |
-| SSH | root fermé, authentification par clé, mots de passe et interaction clavier désactivés, `AllowUsers deploy` plus le compte opérateur explicitement déclaré ou préservé lors d'une adoption, drop-in signé réellement en vigueur, port effectif et jail Fail2ban alignés |
-| Privilèges | `deploy` hors des groupes `sudo`/`docker`, avec son unique règle NOPASSWD limitée à `shuttle-root apply`; ce contrôle ciblé ne transforme pas le compte opérateur optionnel, explicitement root-equivalent, en anomalie `deploy` |
-| Docker | service actif, registre persistant sain sur loopback, healthchecks, redémarrage, absence de socket monté et conteneurs bornés |
-| Pare-feu | UFW deny-by-default, politique `DOCKER-USER`, bases non publiées et seuls SSH/HTTP/HTTPS autorisés |
-| Caddy/TLS | configuration valide, API admin non publique, certificat, HSTS et endpoint de santé |
-| PostgreSQL | service natif actif, écoute privée, SCRAM et sauvegarde locale récente |
-| Redis | service privé et sain lorsqu’il est activé |
-| Détection | échecs SSH récents agrégés, unités systemd en échec et SUID/SGID non gérés par un paquet |
+| System | Ubuntu 24.04 or Debian 13, disk, memory, clock, updates, required reboot, failed units, AppArmor, Fail2ban and LLMNR/mDNS disabled |
+| SSH | root closed, key authentication, passwords and keyboard-interactive disabled, `AllowUsers deploy` plus the operator account declared explicitly or preserved by an adoption, signed drop-in actually in effect, effective port and Fail2ban jail aligned |
+| Privileges | `deploy` outside the `sudo`/`docker` groups, with a single NOPASSWD rule limited to `shuttle-root apply`; this targeted check does not turn the optional, explicitly root-equivalent operator account into a `deploy` anomaly |
+| Docker | active service, healthy persistent registry on loopback, healthchecks, restart policy, no mounted socket and bounded containers |
+| Firewall | UFW deny-by-default, `DOCKER-USER` policy, unpublished databases and only SSH/HTTP/HTTPS allowed |
+| Caddy/TLS | valid configuration, admin API not public, certificate, HSTS and health endpoint |
+| PostgreSQL | active native service, private listener, SCRAM and a recent local backup |
+| Redis | private and healthy service when enabled |
+| Detection | aggregated recent SSH failures, failed systemd units and SUID/SGID files not managed by a package |
 
-## Identifiants de contrôle
+## Check identifiers
 
-Ces identifiants viennent de `app/go-cli/internal/readiness`. Ce sont les valeurs
-attendues par `readiness.ignore` dans `config.json`. Selon le profil et la
-configuration, un contrôle peut être sauté ou sans objet.
+These identifiers come from `app/go-cli/internal/readiness`. They are the values
+`readiness.ignore` expects in `config.json`. Depending on the profile and the
+configuration, a check can be skipped or not applicable.
 
-| Famille | Identifiants |
+| Family | Identifiers |
 | --- | --- |
 | `access` | `access.deploy_user_docker_group` `access.deploy_user_exists` `access.deploy_user_nopasswd` `access.deploy_user_ssh_files` |
 | `adminer` | `adminer.ip_restriction_missing` |
@@ -46,18 +46,18 @@ configuration, un contrôle peut être sauté ou sans objet.
 | `system` | `system.apparmor_inactive` `system.apt_cache_stale` `system.disk_space_low` `system.fail2ban_inactive` `system.fail2ban_sshd_jail_inactive` `system.fail2ban_sshd_port` `system.failed_units` `system.memory_low` `system.os_supported` `system.other_updates_pending` `system.reboot_required` `system.security_updates_pending` `system.swap_missing` `system.time_sync_inactive` `system.unattended_security_policy` `system.unattended_upgrades_inactive` `system.updates_pending` |
 | `tls` | `tls.cert_missing` `tls.hsts_missing` |
 
-Les sauvegardes locales ne protègent pas contre la perte complète du VPS.
+Local backups do not protect against losing the whole VPS.
 
-Les vues `shuttle debug` ne contournent pas ce contrat : elles passent par des
-opérations signées en lecture seule, limitées aux ressources de l'application,
-avec sorties bornées; `debug inspect` ne restitue que sa liste positive de champs
-non sensibles. Les commandes Docker arbitraires restent réservées au compte
-opérateur root-equivalent, lorsqu'il a été explicitement configuré.
+The `shuttle debug` views do not bypass this contract: they go through signed
+read-only operations, limited to the application's resources, with bounded
+output; `debug inspect` returns only its allow-list of non-sensitive fields.
+Arbitrary Docker commands stay reserved to the root-equivalent operator
+account, when one was configured explicitly.
 
-Voir aussi [configuration](configuration.md) et [opérations](operations.md).
+See also [configuration](configuration.md) and [operations](operations.md).
 
 ## Tools the checks need on the target
 
 The DNS check runs `dig` on the target, and `setup` does not install it. Install
-`dnsutils` on Debian or Ubuntu, otherwise `doctor --strict` fails that check for lack
-of proof.
+`dnsutils` on Debian or Ubuntu, otherwise `doctor --strict` fails that check for
+lack of evidence.

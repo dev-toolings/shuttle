@@ -1,30 +1,29 @@
-# ADR 0001 : tout Shuttle est Apache-2.0
+# ADR 0001: all of Shuttle is Apache-2.0
 
-Date : 2026-11-05
-Statut : accepted
+Date: 2026-11-05
+Status: accepted
 
-## Contexte
+## Context
 
-Le site de distribution a été retiré le 2026-09-14. Depuis, aucune fonction
-n'a jamais été conditionnée à quoi que ce soit, et le code qui préparait une
-vente n'était branché sur rien. La priorité est de livrer un produit stable et
-fonctionnel.
+The distribution site was retired on 2026-09-14. Since then, no feature has
+been gated on anything, and the code that prepared a commercial offer was not
+wired to anything. The priority is to ship a stable, working product.
 
-## Décision
+## Decision
 
-Le CLI, le helper, les templates, le backup local et distant, les alertes et
-la doc d'exploitation sont Apache-2.0. Apache-2.0 plutôt que MIT : grant de
-brevets explicite.
+The CLI, the helper, the templates, local and remote backup, alerts and the
+operations documentation are Apache-2.0. Apache-2.0 rather than MIT for its
+explicit patent grant.
 
-Un seul binaire, sans édition ni condition d'usage. `shuttle update` ne
-présente aucun identifiant : c'est la signature de la release qui fait foi.
+One binary, with no edition and no usage condition. `shuttle update` presents
+no identifier: the release signature is what counts.
 
-## Hors périmètre
+## Out of scope
 
-Origine GitHub de `shuttle update`.
+The GitHub origin of `shuttle update`.
 
-## Invariants conservés
+## Invariants kept
 
-PostgreSQL reste natif sous systemd. Pas de Postgres Docker en production.
-Compte `deploy` hors sudo et hors docker. Helper root signé, pas de shell dans
-les plans. Images digest-pinned.
+PostgreSQL stays native under systemd; no PostgreSQL in Docker in production.
+The `deploy` account stays outside sudo and docker. The root helper is signed,
+and plans carry no shell. Images are pinned by digest.
