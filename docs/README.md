@@ -29,7 +29,6 @@ Le point d'entrée du produit reste le [README](../README.md). Le modèle du pro
 | Document | Sujet |
 | --- | --- |
 | [operations-recovery.md](operations-recovery.md) | Réconciliateur de reprise dans `shuttle-root` |
-| [helper-migration-integration.md](helper-migration-integration.md) | Migration du helper root |
 
 ## Publier
 
