@@ -14,10 +14,15 @@ import (
 
 const updateCheckInterval = 24 * time.Hour
 
+// updateCheckEnabled is turned off by the package TestMain: the check calls the
+// release origin, writes under HOME and reads globals that tests change, from a
+// goroutine that outlives the command.
+var updateCheckEnabled = true
+
 func checkForUpdateAsync() {
 	// Without a release origin there is nothing to ask; do not start a network
 	// call that can only fail.
-	if siteBaseURL() == "" {
+	if !updateCheckEnabled || siteBaseURL() == "" {
 		return
 	}
 	go func() {

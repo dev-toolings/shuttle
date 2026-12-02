@@ -29,5 +29,8 @@ func TestMain(m *testing.M) {
 		"registry:3":        "sha256:" + strings.Repeat("e", 64),
 		"caddy:2":           "sha256:" + strings.Repeat("1", 64),
 	}
+	// Commands run their background update check from the root PersistentPreRun;
+	// in tests it would call the real release origin and race with later tests.
+	updateCheckEnabled = false
 	os.Exit(m.Run())
 }
