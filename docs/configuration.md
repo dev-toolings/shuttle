@@ -444,6 +444,8 @@ single supported cluster it finds under `/etc/postgresql`, installs 18 (the
 default) if it finds none, and refuses to guess if it finds several, asking you to name one
 with `database.version`.
 
+### Registry cache
+
 `retention.registry_cache` caps the VPS registry volume and is enforced there by
 the root helper after every promotion: stale release manifests are deleted, the
 collector runs with `--delete-untagged` so the cache manifests each deploy
@@ -459,6 +461,8 @@ local cache eviction; `min` exports only the layers of the final image. Choose
 `min` when the intermediate stage is rebuilt on every commit anyway (`COPY . .`
 then a framework build): max mode then compresses and uploads that whole stage
 through the tunnel on each deploy for a cache no later build can hit.
+
+### Setup and deploy budgets
 
 `setup.slo_seconds` is the budget `shuttle setup` measures itself against, not a
 gate. A host that converges exits zero whatever the clock says, with a warning
@@ -508,6 +512,8 @@ must not exceed the total one, because every internal wait a promotion performs
 is sized as a share of it. Passwords are never valid JSON
 values; managed credentials are generated on the VPS and stored as secrets.
 
+### Laravel `APP_KEY`
+
 Under the `laravel` preset, `APP_KEY` is not an ordinary secret: it must reach
 the primary service as an environment variable, because that is the only form
 the framework boots with, and anything else is refused. Under every other preset
@@ -530,6 +536,8 @@ An existing configuration that still uses `secrets.backend: swarm` keeps the
 encrypted local store: `openssl rand -base64 32 | sed 's/^/base64:/' | shuttle secrets set APP_KEY --stdin`.
 Retain an existing key; generating a replacement can invalidate sessions and
 prevent decryption of previously encrypted application data.
+
+### First certificate and `edge_proxy`
 
 The application domain must resolve directly to the VPS before deployment.
 Caddy obtains and renews certificates through standard ACME HTTP validation.
