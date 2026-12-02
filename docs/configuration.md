@@ -124,7 +124,7 @@ the user allowed to deploy.
   "app": "demo",
   "domain": "app.staging.example.com",
   "server": { "host": "203.0.113.3", "user": "bob", "port": 22,
-              "host_key": "SHA256:PN6Mtv/scCozb87ZBUr24B/HMDTR6PdM+5O7KT4RTlQ" },
+              "host_key": "SHA256:..........................................." },
   "deploy": { "strategy": "compose", "compose_files": ["deploy/compose.yml"],
               "primary_service": "web", "edge_proxy": true,
               "prune_build_cache": "all", "compose": { "project": "shuttle-demo" } },
@@ -656,12 +656,12 @@ network and one set of secrets. `caddy.host_routes` adds further hostnames to
 the same application, each proxied to a service of that stack:
 
 ```json
-"domain": "domebao.com",
+"domain": "example.com",
 "deploy": { "primary_service": "frontend" },
 "caddy": {
   "host_routes": [
-    { "host": "api.domebao.com", "service": "api", "port": 8005, "health_path": "/api/v1/health" },
-    { "host": "bo.domebao.com", "service": "api", "port": 8005,
+    { "host": "api.example.com", "service": "api", "port": 8005, "health_path": "/api/v1/health" },
+    { "host": "bo.example.com", "service": "api", "port": 8005,
       "path_routes": [ { "path": "/app/*", "service": "reverb", "port": 8086 } ] },
     { "host": "umami.example.com", "service": "umami", "port": 3000,
       "headers": { "X-Robots-Tag": "noindex" } }
@@ -669,8 +669,8 @@ the same application, each proxied to a service of that stack:
 }
 ```
 
-Here `domebao.com` reaches `frontend:3011` as the domain always did, while
-`api.domebao.com` and `bo.domebao.com` reach `api:8005`; on the back office,
+Here `example.com` reaches `frontend:3011` as the domain always did, while
+`api.example.com` and `bo.example.com` reach `api:8005`; on the back office,
 `/app/*` goes to `reverb:8086` first and everything else falls through to the
 API. Each host has its own `path_routes` and `headers`, with the same rules as
 `caddy.path_routes` and `caddy.headers`; the domain's do not carry over. The TLS
@@ -709,13 +709,13 @@ must still set `basic_auth: true` to import the shared users.
 "caddy": {
   "basic_auth": {
     "users": [
-      { "username": "domebao", "hash": "$2a$14$k3Z7GEBmEg8Go2bSKa6pHeI6zP6Y2kYq6E3gYsO4Q0ZK0KZ6mQ9pW" }
+      { "username": "admin", "hash": "$2a$14$..." }
     ]
   },
   "domain_basic_auth": false,
   "host_routes": [
-    { "host": "bo.domebao.com", "service": "api", "port": 8005, "basic_auth": true },
-    { "host": "api.domebao.com", "service": "api", "port": 8005 }
+    { "host": "bo.example.com", "service": "api", "port": 8005, "basic_auth": true },
+    { "host": "api.example.com", "service": "api", "port": 8005 }
   ]
 }
 ```
@@ -727,8 +727,8 @@ rather than writing a half-gated site. Usernames match `[a-z0-9_.-]{1,64}`.
 
 A host route carries the same gate when it says `"basic_auth": true`; it cannot
 declare users of its own, and asking for the gate when `caddy.basic_auth` has
-no user is refused. Here `bo.domebao.com` prompts for the same login as the
-domain while `api.domebao.com` stays open.
+no user is refused. Here `bo.example.com` prompts for the same login as the
+domain while `api.example.com` stays open.
 
 `caddy.basic_auth.public_paths` lists paths served without the gate, for the
 files a browser fetches without credentials whatever the page holds: a PWA
@@ -738,7 +738,7 @@ answers each one with a new password prompt, so a gated PWA prompts in a loop.
 
 ```json
 "basic_auth": {
-  "users": [{ "username": "hdv", "hash": "$2a$10$..." }],
+  "users": [{ "username": "admin", "hash": "$2a$10$..." }],
   "public_paths": ["/manifest.webmanifest", "/sw.js", "/offline", "/_next/static/*"]
 }
 ```
