@@ -38,7 +38,7 @@ with previous releases.
     "web": {"port": 3000, "healthcheck": {"type": "http", "path": "/health"}}
   },
   "database": {
-    "version": 16,
+    "version": 18,
     "backup": {"mode": "local", "retention": 7},
     "roles": [{"name": "demo"}],
     "databases": [{"name": "demo", "owner": "demo"}]
@@ -440,8 +440,8 @@ application. A recorded derived role still has its password re-synchronised on
 every deploy. On an adopted host whose PostgreSQL you manage yourself, that
 would reset a live credential, so leave the `database` block out entirely.
 `setup` still converges the cluster: with no declared version it adopts the
-single supported cluster it finds under `/etc/postgresql`, installs 16 if it
-finds none, and refuses to guess if it finds several, asking you to name one
+single supported cluster it finds under `/etc/postgresql`, installs 18 (the
+default) if it finds none, and refuses to guess if it finds several, asking you to name one
 with `database.version`.
 
 `retention.registry_cache` caps the VPS registry volume and is enforced there by
