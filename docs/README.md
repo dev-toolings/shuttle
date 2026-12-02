@@ -20,9 +20,7 @@ Le point d'entrée du produit reste le [README](../README.md). Le modèle du pro
 | [check-catalog.md](check-catalog.md) | Contrôles de `shuttle doctor` |
 | [backups.md](backups.md) | Sauvegardes applicatives et restauration isolée |
 | [backup-monitoring.md](backup-monitoring.md) | Suivi du cycle de vie des sauvegardes |
-| [monitoring.md](monitoring.md) | Surveillance continue |
-| [monitoring-collectors.md](monitoring-collectors.md) | Collecteurs de la surveillance |
-| [monitoring-runtime.md](monitoring-runtime.md) | Garanties d'exécution de la surveillance |
+| [monitoring.md](monitoring.md) | Surveillance continue, collecteurs et garanties d'exécution |
 
 ## Contrats internes
 
