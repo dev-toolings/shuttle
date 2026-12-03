@@ -12,7 +12,8 @@
 - Name preview hosts `<branch>-<key>-preview.<domain>` and
   `api-<branch>-<key>-preview.<domain>`, one label below the policy domain,
   so a single-level wildcard certificate such as Cloudflare's free edge
-  certificate covers them behind a tunnel.
+  certificate covers them behind a tunnel. Remove every preview with `shuttle bay down`
+  before upgrading: a recorded preview with the former name stops Bay.
 
 - Run each preview's Redis, RabbitMQ and Meilisearch as tasks of its own
   stack, on its private overlay, with images pinned by digest and a fixed
