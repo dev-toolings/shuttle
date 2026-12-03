@@ -163,6 +163,30 @@ in the policy. Only this fixed relay joins `caddy_network`. Workload services
 stay on their own internal overlay. Caddy's local admin API and `wget` in the
 edge container are needed to verify active host matchers after a reload.
 
+### Single development VM
+
+One VM can hold the builder, the probe and every preview. Run Shuttle setup
+on it with `caddy.tunnel_only: true`, then:
+
+1. Create the build account `baybuild` without Docker access. Run BuildKit
+   as a root-managed container on the host network with its socket in a
+   directory owned by `root:baybuild` (mode 0750), and mark
+   `127.0.0.1:5000` as an HTTP registry in its `buildkitd.toml`. As
+   `baybuild`, register it with
+   `docker buildx create --name preview-build --driver remote unix:///run/bay-buildkit/buildkitd.sock`.
+2. Create a login account `bayprobe` whose `authorized_keys` holds only the
+   `baybuild` probe key with `restrict`. Give `baybuild` an SSH alias
+   `external-probe` to `bayprobe@127.0.0.1` with the pinned host key. Keep the
+   account's SSH access with `shuttle setup --adopt --retain-user bayprobe`.
+   The probe still reaches the preview through public DNS and the tunnel.
+3. Prepare PostgreSQL as described in [Native PostgreSQL](#native-postgresql).
+   Also reject `+shuttle_bay` on every `host` rule path, since setup allows
+   the loopback and Docker gateway networks.
+
+Measured on a 6 vCPU, 12 GiB VM: a warm `up` of an API profile with its
+database, Redis, RabbitMQ and Meilisearch reached the HTTPS check in 28 s,
+and `down` removed everything in 20 s.
+
 ## Operator policy
 
 Put this document in `/etc/shuttle/bay/demo.yaml` or its JSON equivalent in
