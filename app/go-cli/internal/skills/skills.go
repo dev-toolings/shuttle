@@ -13,6 +13,10 @@ import (
 // public identity, not an implementation detail: Claude, Grok, Cursor, Codex,
 // OpenCode and Agents all resolve skills by that folder name.
 const HostEnvName = "shuttle-host-env"
+const BayName = "shuttle-bay"
+
+//go:embed bay/SKILL.md
+var bundledBay []byte
 
 //go:embed hostenv/SKILL.md
 var hostEnvSkill embed.FS
@@ -29,9 +33,10 @@ const (
 // and repo-local agents). An empty field is skipped even if the scope asked
 // for it, so a test can install one side without inventing the other.
 type Request struct {
-	Home       string
-	ProjectDir string
-	Scope      string
+	Home        string
+	ProjectDir  string
+	HostEnvOnly bool
+	Scope       string
 }
 
 // Result lists every SKILL.md the install wrote, sorted, so the same request
@@ -100,10 +105,19 @@ func Install(req Request) (Result, error) {
 		}
 		dests = append(dests, skillFiles(req.ProjectDir, projectHarnessSkillDirs)...)
 	}
+	if !req.HostEnvOnly {
+		for _, dest := range dests {
+			dests = append(dests, filepath.Join(filepath.Dir(filepath.Dir(dest)), BayName, "SKILL.md"))
+		}
+	}
 	sort.Strings(dests)
 	written := make([]string, 0, len(dests))
 	for _, dest := range dests {
-		if err := writeSkillFile(dest, body); err != nil {
+		content := body
+		if filepath.Base(filepath.Dir(dest)) == BayName {
+			content = bundledBay
+		}
+		if err := writeSkillFile(dest, content); err != nil {
 			return Result{}, err
 		}
 		written = append(written, dest)

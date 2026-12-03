@@ -10,14 +10,29 @@ import (
 
 var caddyImageReference = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*(?::[A-Za-z0-9._-]+|@sha256:[A-Fa-f0-9]{64})$`)
 
+// A custom edge is an operator-selected image. Its immutable reference also
+// flows into the rendered stack and the retained-image audit.
+const imagePathComponent = `[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*`
+
+var pinnedCaddyImage = regexp.MustCompile(`^(?:[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]+)?/)?(?:` + imagePathComponent + `/)*` + imagePathComponent + `(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$`)
+
+func IsPinnedCustomCaddyImage(image string) bool {
+	name, _, _ := strings.Cut(image, "@")
+	official := name == "caddy" || (strings.HasPrefix(name, "caddy:") && !strings.Contains(name, "/"))
+	return !official && pinnedCaddyImage.MatchString(image)
+}
+
 func validateCaddyImages(value Caddy) error {
-	image := strings.TrimSpace(value.Image)
-	if image != "" {
-		if !caddyImageReference.MatchString(image) || !(strings.HasPrefix(image, "caddy:") || strings.HasPrefix(image, "caddy@sha256:")) {
-			return fmt.Errorf("caddy.image must use an official Caddy tag or sha256 digest")
+	image := value.Image
+	if image == "" || IsPinnedCustomCaddyImage(image) {
+		return nil
+	}
+	if strings.HasPrefix(image, "caddy:") || strings.HasPrefix(image, "caddy@") {
+		if caddyImageReference.MatchString(image) || pinnedCaddyImage.MatchString(image) {
+			return nil
 		}
 	}
-	return nil
+	return fmt.Errorf("caddy.image must be an official Caddy reference or a custom image pinned by sha256 digest")
 }
 
 // CaddyMount is one extra host path made available to the shared edge.

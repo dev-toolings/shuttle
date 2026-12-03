@@ -358,6 +358,45 @@ the edge only after the restored task passes HTTP 80 and HTTPS 443 for every
 domain in the early set, using `curl --resolve`; otherwise it reports an
 explicit recovery failure. Each traffic probe has a bounded timeout.
 
+### Commissioning the first HTTPS domain
+
+After the last application is retired, an existing shared edge can serve only
+Shuttle's default HTTP 404. Ordinary adoption still refuses to replace an edge
+when it cannot verify a previously serving HTTPS domain. To commission a
+dedicated health hostname on that empty edge, use an administrator account
+with non-interactive root access and the VPS fingerprint obtained separately.
+
+```sh
+shuttle setup --adopt --first-domain edge-health.example.net \
+  --target ops@203.0.113.10:22 --expected-host-key "$HOST_FINGERPRINT" \
+  --config config.json --dry-run
+# Run the same command with --yes in place of --dry-run to apply.
+```
+
+Use an operator-controlled DNS hostname and make it resolvable from the
+workstation. The configuration must declare `caddy.image` by SHA256 digest
+and identify the incumbent certificate volume if it is external. Without a
+secret mapping, the route uses Caddy's default ACME challenge selection. For
+Cloudflare DNS-01, use an image that includes the `dns.providers.cloudflare`
+module and set `caddy.secret_env.CLOUDFLARE_API_TOKEN` to the name of an existing
+Swarm secret. The token must have access to the DNS zone and stays in the
+Swarm secret.
+
+The host must be a single Swarm manager running one healthy Shuttle edge task.
+The Shuttle loopback registry is allowed. Other running containers, Swarm
+services, custom Caddy configuration, and application route fragments block
+commissioning. Shuttle checks the active configuration through the local Caddy
+admin API and confirms the default HTTP 404 before it changes the edge.
+
+The route returns a unique generation marker at
+`https://edge-health.example.net/.well-known/shuttle-edge-health`. Shuttle
+requires a trusted certificate and the exact marker both at the origin and
+through the workstation's DNS. It rolls back to the original edge if either
+check fails or the workstation fails to confirm the result. A repeat with the
+same host and committed configuration verifies the existing generation without
+deploying again. Keep the health hostname reserved for the shared edge when
+defining application routes.
+
 ### Swarm no-new-privileges
 
 `docker stack deploy` ignores `security_opt`. Shuttle no longer treats its

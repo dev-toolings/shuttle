@@ -36,7 +36,7 @@ func TestInstallWritesEveryUserHarness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Written) != len(userHarnessSkillDirs) {
+	if len(result.Written) != 2*len(userHarnessSkillDirs) {
 		t.Fatalf("user install wrote %d files, want %d: %#v", len(result.Written), len(userHarnessSkillDirs), result.Written)
 	}
 	body, err := BundledHostEnv()
@@ -51,7 +51,11 @@ func TestInstallWritesEveryUserHarness(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", dest, err)
 		}
-		if string(got) != string(body) {
+		expected := body
+		if filepath.Base(filepath.Dir(dest)) == BayName {
+			expected = bundledBay
+		}
+		if string(got) != string(expected) {
 			t.Fatalf("%s does not match the bundled skill", dest)
 		}
 		if !strings.HasPrefix(dest, home) {
@@ -66,7 +70,7 @@ func TestInstallWritesEveryProjectHarness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Written) != len(projectHarnessSkillDirs) {
+	if len(result.Written) != 2*len(projectHarnessSkillDirs) {
 		t.Fatalf("project install wrote %d files, want %d", len(result.Written), len(projectHarnessSkillDirs))
 	}
 	for _, dest := range result.Written {
@@ -83,7 +87,7 @@ func TestInstallAllIsUserPlusProjectWithoutOverlapConfusion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := len(userHarnessSkillDirs) + len(projectHarnessSkillDirs)
+	want := 2 * (len(userHarnessSkillDirs) + len(projectHarnessSkillDirs))
 	if len(result.Written) != want {
 		t.Fatalf("all-scope wrote %d files, want %d", len(result.Written), want)
 	}

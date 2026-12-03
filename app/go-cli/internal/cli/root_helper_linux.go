@@ -3271,10 +3271,15 @@ func rootRegistryOwnedRepositories(app, currentPath, previousPath, stateRoot str
 		return nil, nil, err
 	}
 	ownedSet := map[string]bool{}
+	sharedSet := map[string]bool{}
 	for _, repository := range appRepositories {
+		// Branch build attestations live outside application rollback manifests.
+		if strings.HasPrefix(repository, "bay/") {
+			sharedSet[repository] = true
+			continue
+		}
 		ownedSet[repository] = true
 	}
-	sharedSet := map[string]bool{}
 	entries, err := os.ReadDir(stateRoot)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, nil, err
@@ -6976,7 +6981,11 @@ const rootSharedResourceLockPath = "/run/shuttle-shared.lock"
 // from being live together, and the collector's journal wait is short and
 // turns into a deferral, so the two orders cannot hold each other forever.
 func withRootSharedResources(fn func() error) error {
-	lock, err := os.OpenFile(rootSharedResourceLockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	return withRootSharedResourcesAt(rootSharedResourceLockPath, fn)
+}
+
+func withRootSharedResourcesAt(path string, fn func() error) error {
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open shared-resource lock: %w", err)
 	}

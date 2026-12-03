@@ -80,6 +80,7 @@ var rootHelperCapabilityName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 // in the meaning of an existing action (as deploy refusal did) also needs a
 // new capability, which this table cannot detect.
 var rootPlanRequestCapabilities = map[string]string{
+	"action:bay":                        "bay-v1",
 	"action:audit":                      "",
 	"action:backup-status":              "",
 	"action:baseline":                   "",
@@ -135,7 +136,7 @@ type rootHelperCapabilities struct {
 }
 
 func currentRootHelperCapabilities() rootHelperCapabilities {
-	features := []string{
+	features := []string{"bay-v1",
 		"helper-migration",
 		capabilityCoordinatedOperations,
 		capabilityCaddyBasicAuthPublicPaths,

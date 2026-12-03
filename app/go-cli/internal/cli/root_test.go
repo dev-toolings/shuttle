@@ -35,7 +35,7 @@ func TestRootHelpListsOnlySupportedCommands(t *testing.T) {
 
 func TestCommandSurface(t *testing.T) {
 	root := NewRootCommand()
-	want := []string{"backup", "debug", "deploy", "destroy", "doctor", "helper", "infra", "init", "logs", "operations", "rollback", "run", "secrets", "setup", "skills", "status", "update"}
+	want := []string{"backup", "bay", "debug", "deploy", "destroy", "doctor", "helper", "infra", "init", "logs", "operations", "rollback", "run", "secrets", "setup", "skills", "status", "update"}
 	commands := root.Commands()
 	if len(commands) != len(want) {
 		t.Fatalf("root exposes %d commands, want %d", len(commands), len(want))

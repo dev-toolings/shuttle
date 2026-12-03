@@ -246,6 +246,7 @@ type RecoveryOperation struct {
 }
 
 type Plan struct {
+	Bay                     *BayOperation         `json:"bay,omitempty"`
 	Schema                  string                `json:"schema"`
 	Digest                  string                `json:"digest,omitempty"`
 	Action                  string                `json:"action"`
@@ -619,6 +620,9 @@ func seal(plan Plan) (Plan, error) {
 }
 
 func validate(plan Plan, signed bool) error {
+	if plan.Bay != nil && plan.Action != "bay" {
+		return errors.New("unexpected bay operation")
+	}
 	if plan.Hashvault != nil && plan.Action != "secrets-hashvault" && plan.Action != "hashvault-sync" {
 		return errors.New("root-operation action does not accept a hashvault request")
 	}
@@ -667,6 +671,10 @@ func validate(plan Plan, signed bool) error {
 		return errors.New("root-operation action does not accept backup status")
 	}
 	switch plan.Action {
+	case "bay":
+		if err := validateBay(plan); err != nil {
+			return err
+		}
 	case "operation-writer-register", "operation-writers-close", "operation-writers-commit":
 		if err := validateWriterOperation(plan); err != nil {
 			return err

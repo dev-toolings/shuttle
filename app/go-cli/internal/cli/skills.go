@@ -12,7 +12,7 @@ import (
 func newSkillsCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "skills",
-		Short: "Install the bundled agent skill for host-backed production secrets",
+		Short: "Install the bundled agent skills for previews and host secrets",
 	}
 	root.AddCommand(newSkillsInstallCommand())
 	return root
@@ -22,8 +22,8 @@ func newSkillsInstallCommand() *cobra.Command {
 	var scope string
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Install shuttle-host-env into every local coding harness",
-		Long: "Write the bundled shuttle-host-env skill so agents never copy a production .env onto a workstation.\n\n" +
+		Short: "Install shuttle-bay and shuttle-host-env into every local coding harness",
+		Long: "Install the bundled shuttle-bay and shuttle-host-env skills.\n\n" +
 			"User scope lands in every harness under $HOME (Claude, Grok, Cursor, Codex, OpenCode, Agents),\n" +
 			"so every project this operator opens sees it. Project scope lands in the current checkout,\n" +
 			"so teammates get it. The default is both.\n\n" +
@@ -54,12 +54,12 @@ func runSkillsInstall(cmd *cobra.Command, scope string) error {
 	for _, path := range result.Written {
 		fmt.Fprintf(out, "installed %s\n", path)
 	}
-	fmt.Fprintf(out, "skill=%s files=%d\n", skills.HostEnvName, len(result.Written))
+	fmt.Fprintf(out, "skill=%s files=%d\nskill=%s files=%d\n", skills.HostEnvName, len(result.Written)/2, skills.BayName, len(result.Written)/2)
 	return nil
 }
 
 func installProjectHostEnvSkill(dir string) error {
-	_, err := skills.Install(skills.Request{ProjectDir: dir, Scope: skills.ScopeProject})
+	_, err := skills.Install(skills.Request{HostEnvOnly: true, ProjectDir: dir, Scope: skills.ScopeProject})
 	return err
 }
 

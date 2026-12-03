@@ -1435,7 +1435,7 @@ func resolveAdoptionEdgePlan(identity setupIdentity, survey adoptionSurvey, opti
 			var caddy config.Caddy
 			if cfg != nil {
 				caddy = cfg.Caddy
-				if apply {
+				if apply || config.IsPinnedCustomCaddyImage(caddy.Image) {
 					wantImage = caddyImage(cfg.Caddy)
 				}
 			}
