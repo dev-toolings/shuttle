@@ -9,13 +9,11 @@
 
 ## Branch previews on a single development host
 
-- Adopt an existing Proxmox service LXC without applying the new-host
-  bootstrap. Check its local backends before enabling the broker and allow
-  a separate PostgreSQL port and a lower shared preview quota.
-
-- Allocate branch-owned PostgreSQL, Redis, RabbitMQ and Meilisearch resources
-  on a private shared Proxmox LXC. Converge optional workers with their API and
-  verify infrastructure cleanup through the existing Bay down and GC paths.
+- Run each preview's Redis, RabbitMQ and Meilisearch as tasks of its own
+  stack, on its private overlay, with images pinned by digest and a fixed
+  budget per service. The database stays on the host's native PostgreSQL.
+  This replaces the shared Proxmox LXC broker, its adoption mode and its SSH
+  link: one development VM now holds a whole preview, and `down` removes it.
 
 - Keep the latest reusable Bay layers per component in the VPS registry. Add
   `shuttle bay cache status` and `shuttle bay cache prune --yes` for the shared

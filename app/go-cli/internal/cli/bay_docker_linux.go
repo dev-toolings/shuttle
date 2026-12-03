@@ -196,6 +196,18 @@ func (h bayHost) manifest(r *bayRecord, active []string, secrets map[string]map[
 			services[name] = s
 		}
 	}
+	for _, kind := range r.InfraServices {
+		mount := secrets[kind]
+		if len(mount) != 1 {
+			return nil, fmt.Errorf("Bay %s configuration secret is missing", kind)
+		}
+		for _, n := range mount {
+			defs[n] = map[string]any{"external": true}
+			svc, vols := bayInfraService(kind, h.policy.Infrastructure.Image(kind), r.Instance, n, labels)
+			services[kind] = svc
+			maps.Copy(volumes, vols)
+		}
+	}
 	// The trusted relay is rendered separately: its edge attachment and limited
 	// native PostgreSQL socket mount are never available in a branch service.
 	appOnly := map[string]any{"services": services, "secrets": defs, "volumes": volumes}
@@ -227,21 +239,7 @@ func (h bayHost) manifest(r *bayRecord, active []string, secrets map[string]map[
 	}
 	if h.policy.Database != nil && r.Profile != "web" {
 		env["BAY_DATABASE"] = r.Identity.Database
-		if !slices.Contains(r.InfraServices, "postgresql") {
-			relay["volumes"] = []string{"/var/run/postgresql:/var/run/postgresql:ro"}
-		}
-	}
-	if len(r.InfraServices) != 0 {
-		if r.InfraRelaySecret == "" {
-			return nil, errors.New("Bay infrastructure relay secret is missing")
-		}
-		mounts, _ := relay["volumes"].([]string)
-		data := filepath.Join(bayInfraRoot, "data")
-		relay["volumes"] = append(mounts, data+":"+data+":ro")
-		env["BAY_INFRA_SERVICES"] = strings.Join(r.InfraServices, ",")
-		env["BAY_INFRA_INSTANCE"] = r.Instance
-		defs[r.InfraRelaySecret] = map[string]any{"external": true}
-		relay["secrets"] = []map[string]any{{"source": r.InfraRelaySecret, "target": bayInfraTokenKey, "uid": "65532", "gid": "65532", "mode": 0400}}
+		relay["volumes"] = []string{"/var/run/postgresql:/var/run/postgresql:ro"}
 	}
 	relay["environment"] = env
 	services["relay"] = relay
@@ -274,7 +272,18 @@ func (h bayHost) apply(ctx context.Context, r *bayRecord, active []string, mount
 			}
 		}
 	}
-	names := append(append([]string{}, active...), "relay")
+	for _, kind := range r.InfraServices {
+		if kind != "meilisearch" {
+			continue
+		}
+		n := r.Identity.Stack + "_" + kind + "_data"
+		if l, exists, e := bayInspect(ctx, "volume", n); e != nil {
+			return e
+		} else if exists && l[bayOwner] != r.Instance {
+			return fmt.Errorf("foreign volume %s", n)
+		}
+	}
+	names := append(append(append([]string{}, active...), "relay"), r.InfraServices...)
 	if slices.Contains(active, "api") {
 		names = append(names, slices.Sorted(maps.Keys(h.policy.Workers))...)
 	}
@@ -313,6 +322,9 @@ func (h bayHost) apply(ctx context.Context, r *bayRecord, active []string, mount
 		return e
 	}
 	images := map[string]string{"relay": h.policy.RelayImage}
+	for _, kind := range r.InfraServices {
+		images[kind] = h.policy.Infrastructure.Image(kind)
+	}
 	for _, k := range active {
 		images[k] = r.Images[k]
 	}
@@ -377,10 +389,8 @@ func (h bayHost) live(ctx context.Context, r *bayRecord) (bool, error) {
 			expected[name] = image
 		}
 	}
-	if len(r.InfraServices) != 0 {
-		if _, err := h.infrastructure(ctx, "verify", r); err != nil {
-			return false, err
-		}
+	for _, kind := range r.InfraServices {
+		expected[kind] = h.policy.Infrastructure.Image(kind)
 	}
 	return bayObserved(ctx, r.Identity.Stack, expected)
 }

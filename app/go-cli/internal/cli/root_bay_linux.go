@@ -42,7 +42,6 @@ type bayRecord struct {
 	Deleting, DBIntent, SeedDone bool
 	Migration                    string
 	InfraServices                []string `json:",omitempty"`
-	InfraRelaySecret             string   `json:",omitempty"`
 }
 type bayHost struct {
 	warm                             bool
@@ -288,14 +287,8 @@ func (h *bayHost) mutate(ctx context.Context, plan rootplan.Plan, req bay.Reques
 		}
 		r, err := h.read(h.recordPath(id.Key))
 		if os.IsNotExist(err) {
-			if err := h.verifyAbsent(ctx, id, h.policy.Database != nil && (h.policy.Infrastructure == nil || !h.policy.Infrastructure.PostgreSQL)); err != nil {
+			if err := h.verifyAbsent(ctx, id, h.policy.Database != nil); err != nil {
 				return err
-			}
-			if h.policy.Infrastructure != nil {
-				_, err := h.infrastructure(ctx, "absent", &bayRecord{Identity: id, InfraServices: h.policy.Infrastructure.Services()})
-				if err != nil {
-					return err
-				}
 			}
 			message = "No recorded preview for " + req.Branch
 			return nil

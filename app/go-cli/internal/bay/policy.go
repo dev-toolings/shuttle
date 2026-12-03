@@ -61,14 +61,17 @@ type Database struct {
 	SeedSHA256 string   `yaml:"seed_sha256,omitempty" json:"seed_sha256,omitempty"`
 }
 
+// Infrastructure declares preview-private data services. Each one runs as a
+// task of the preview stack, on its private overlay, and disappears with it.
 type Infrastructure struct {
-	PostgreSQL  bool   `yaml:"postgresql,omitempty" json:"postgresql,omitempty"`
 	RedisURL    string `yaml:"redis_url_binding,omitempty" json:"redis_url_binding,omitempty"`
+	RedisImage  string `yaml:"redis_image,omitempty" json:"redis_image,omitempty"`
 	RabbitURL   string `yaml:"rabbitmq_url_binding,omitempty" json:"rabbitmq_url_binding,omitempty"`
 	RabbitQueue string `yaml:"rabbitmq_queue,omitempty" json:"rabbitmq_queue,omitempty"`
+	RabbitImage string `yaml:"rabbitmq_image,omitempty" json:"rabbitmq_image,omitempty"`
 	SearchURL   string `yaml:"meilisearch_url_binding,omitempty" json:"meilisearch_url_binding,omitempty"`
 	SearchKey   string `yaml:"meilisearch_key_binding,omitempty" json:"meilisearch_key_binding,omitempty"`
-	SearchIndex string `yaml:"meilisearch_index_binding,omitempty" json:"meilisearch_index_binding,omitempty"`
+	SearchImage string `yaml:"meilisearch_image,omitempty" json:"meilisearch_image,omitempty"`
 }
 
 type Worker struct {
@@ -80,9 +83,6 @@ type Worker struct {
 
 func (i Infrastructure) Services() []string {
 	var names []string
-	if i.PostgreSQL {
-		names = append(names, "postgresql")
-	}
 	if i.RedisURL != "" {
 		names = append(names, "redis")
 	}
@@ -94,6 +94,16 @@ func (i Infrastructure) Services() []string {
 	}
 	return names
 }
+
+// Image returns the pinned image of one preview data service.
+func (i Infrastructure) Image(kind string) string {
+	return map[string]string{"redis": i.RedisImage, "rabbitmq": i.RabbitImage, "meilisearch": i.SearchImage}[kind]
+}
+
+// InfraCPU and InfraMemory are the fixed task limits of each data service.
+// The service configuration keeps its own memory below the task limit.
+var InfraCPU = map[string]int{"redis": 100, "rabbitmq": 250, "meilisearch": 300}
+var InfraMemory = map[string]int{"redis": 64, "rabbitmq": 320, "meilisearch": 512}
 
 var name = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -202,7 +212,7 @@ func (p Policy) Validate(project string) error {
 		}
 	}
 	if d := p.Database; d != nil {
-		if _, ok := p.Components["api"]; !ok || len(d.Protected) == 0 && (p.Infrastructure == nil || !p.Infrastructure.PostgreSQL) || !envKey.MatchString(d.URLBinding) || d.SeedSHA256 != "" && !digestHex.MatchString(d.SeedSHA256) {
+		if _, ok := p.Components["api"]; !ok || len(d.Protected) == 0 || !envKey.MatchString(d.URLBinding) || d.SeedSHA256 != "" && !digestHex.MatchString(d.SeedSHA256) {
 			return errors.New("invalid bay database policy")
 		}
 		for _, v := range d.Protected {
@@ -218,14 +228,20 @@ func (p Policy) Validate(project string) error {
 		}
 	}
 	if i := p.Infrastructure; i != nil {
-		if !hasAPI || len(i.Services()) == 0 || i.PostgreSQL && p.Database == nil || i.RabbitQueue != "" && (i.RabbitURL == "" || !dbName.MatchString(i.RabbitQueue)) || (i.SearchURL == "" && (i.SearchKey != "" || i.SearchIndex != "")) || i.SearchURL != "" && (i.SearchKey == "" || i.SearchIndex == "") {
-			return errors.New("invalid Bay shared infrastructure bindings")
+		if !hasAPI || len(i.Services()) == 0 || i.RabbitQueue != "" && (i.RabbitURL == "" || !dbName.MatchString(i.RabbitQueue)) || (i.SearchURL == "") != (i.SearchKey == "") {
+			return errors.New("invalid Bay preview infrastructure bindings")
+		}
+		for _, kind := range []string{"redis", "rabbitmq", "meilisearch"} {
+			declared := slices.Contains(i.Services(), kind)
+			if pinned := i.Image(kind); declared && !image.MatchString(pinned) || !declared && pinned != "" {
+				return fmt.Errorf("Bay %s needs both its binding and an image pinned by digest", kind)
+			}
 		}
 		keys := append(append([]string{}, api.Secrets...), api.APIBinding, api.SiteBinding)
 		if p.Database != nil {
 			keys = append(keys, p.Database.URLBinding)
 		}
-		for _, key := range []string{i.RedisURL, i.RabbitURL, i.SearchURL, i.SearchKey, i.SearchIndex} {
+		for _, key := range []string{i.RedisURL, i.RabbitURL, i.SearchURL, i.SearchKey} {
 			if key == "" {
 				continue
 			}
@@ -266,6 +282,12 @@ func (p Policy) Services(profile string) ([]string, error) {
 		cpu += c.CPUm
 		mem += c.MemoryMiB
 	}
+	if slices.Contains(selected, "api") && p.Infrastructure != nil {
+		for _, kind := range p.Infrastructure.Services() {
+			cpu += InfraCPU[kind]
+			mem += InfraMemory[kind]
+		}
+	}
 	if slices.Contains(selected, "api") {
 		for _, worker := range p.Workers {
 			if worker.CPUm > p.CPUm-cpu || worker.MemoryMiB > p.MemoryMiB-mem {
@@ -276,7 +298,7 @@ func (p Policy) Services(profile string) ([]string, error) {
 		}
 	}
 	if cpu > p.CPUm || mem > p.MemoryMiB {
-		return nil, fmt.Errorf("profile %s needs %d millicpus and %d MiB including the relay", profile, cpu, mem)
+		return nil, fmt.Errorf("profile %s needs %d millicpus and %d MiB including the relay and data services", profile, cpu, mem)
 	}
 	return selected, nil
 }

@@ -3,128 +3,128 @@
 package cli
 
 import (
-	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/bay"
 )
 
-const bayInfraRoot = "/run/shuttle-bay-infra"
-const bayInfraTokenKey = "BAY_INFRA_RELAY_TOKEN"
+// Preview data services run inside the preview stack. One root-only secret
+// per preview derives every service password, so a repeated up keeps the
+// credentials that the running services already accepted.
 
-type bayInfraRequest struct {
-	Action    string   `json:"action"`
-	Name      string   `json:"name"`
-	Instance  string   `json:"instance"`
-	Services  []string `json:"services,omitempty"`
-	Seed      string   `json:"seed,omitempty"`
-	Protected []string `json:"protected,omitempty"`
+// bayInfraUser is the account of the official Debian-based Redis and RabbitMQ
+// images. Running as that account needs no capability inside the task.
+const bayInfraUser = "999:999"
+
+func (h bayHost) infraCredentialPath(r *bayRecord) string {
+	return filepath.Join(h.root, r.Identity.Key+".infra")
 }
 
-type bayInfraReply struct {
-	Error      string `json:"error,omitempty"`
-	Token      string `json:"token,omitempty"`
-	DB         string `json:"db_password,omitempty"`
-	Redis      string `json:"redis_password,omitempty"`
-	Rabbit     string `json:"rabbit_password,omitempty"`
-	RabbitUser string `json:"rabbit_user,omitempty"`
-	Meili      string `json:"meili_key,omitempty"`
-	Index      string `json:"meili_index,omitempty"`
-}
-
-var bayInfraCall = callBayInfrastructure
-
-func callBayInfrastructure(ctx context.Context, req bayInfraRequest) (bayInfraReply, error) {
-	var reply bayInfraReply
-	path := filepath.Join(bayInfraRoot, "admin", "socket")
-	info, err := os.Lstat(path)
-	if err != nil || info.Mode()&os.ModeSocket == 0 {
-		return reply, errors.New("Bay infrastructure administrative socket is unavailable")
-	}
-	dialer := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", path)
-	if err != nil {
-		return reply, fmt.Errorf("connect to Bay infrastructure: %w", err)
-	}
-	defer conn.Close()
-	deadline := time.Now().Add(90 * time.Second)
-	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
-		deadline = end
-	}
-	if err := conn.SetDeadline(deadline); err != nil {
-		return reply, err
-	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
-	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		return reply, fmt.Errorf("send Bay infrastructure %s request: %w", req.Action, err)
-	}
-	if err := json.NewDecoder(io.LimitReader(conn, 8192)).Decode(&reply); err != nil {
-		return reply, fmt.Errorf("read Bay infrastructure %s response: %w", req.Action, err)
-	}
-	if reply.Error != "" {
-		return reply, fmt.Errorf("Bay infrastructure %s: %s", req.Action, reply.Error)
-	}
-	return reply, nil
-}
-
-func (h bayHost) infrastructure(ctx context.Context, action string, r *bayRecord) (bayInfraReply, error) {
-	req := bayInfraRequest{Action: action, Name: r.Identity.Database, Instance: r.Instance, Services: r.InfraServices}
-	if action == "ensure" {
-		if h.policy.Infrastructure.PostgreSQL {
-			req.Seed, req.Protected = h.policy.Database.SeedSHA256, h.policy.Database.Protected
+func (h bayHost) infraCredential(r *bayRecord) ([]byte, error) {
+	f := h.infraCredentialPath(r)
+	b, e := os.ReadFile(f)
+	if os.IsNotExist(e) {
+		var raw [32]byte
+		if _, e = rand.Read(raw[:]); e != nil {
+			return nil, e
 		}
+		b = []byte(hex.EncodeToString(raw[:]))
+		e = writeRootFile(f, b, 0600)
 	}
-	return bayInfraCall(ctx, req)
+	if e != nil {
+		return nil, e
+	}
+	if !bayDigest.MatchString("sha256:" + string(b)) {
+		return nil, errors.New("invalid Bay infrastructure credential")
+	}
+	return b, nil
 }
 
-func bayInfraBindings(i *bay.Infrastructure, name string, reply bayInfraReply) (map[string][]byte, []byte, error) {
+func (h bayHost) dropInfraCredential(r *bayRecord) error {
+	if e := os.Remove(h.infraCredentialPath(r)); e != nil && !os.IsNotExist(e) {
+		return e
+	}
+	return syncRootRecoveryDir(h.root)
+}
+
+func bayInfraPassword(credential []byte, kind string) string {
+	mac := hmac.New(sha256.New, credential)
+	mac.Write([]byte(kind))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// bayInfraBindings returns the application secrets that point at the
+// preview's own data services on its private overlay.
+func bayInfraBindings(i *bay.Infrastructure, credential []byte) map[string][]byte {
 	bindings := map[string][]byte{}
-	var db []byte
-	if !bayDigest.MatchString("sha256:" + reply.Token) {
-		return nil, nil, errors.New("Bay infrastructure reply has no valid relay credential")
-	}
-	if i.PostgreSQL {
-		if !bayDigest.MatchString("sha256:" + reply.DB) {
-			return nil, nil, errors.New("Bay infrastructure reply has no valid database credential")
-		}
-		dsn := url.URL{Scheme: "postgresql", Host: "relay:5432", User: url.UserPassword(name, reply.DB), Path: "/" + name, RawQuery: "sslmode=disable"}
-		db = []byte(dsn.String())
-	}
 	if i.RedisURL != "" {
-		if !bayDigest.MatchString("sha256:" + reply.Redis) {
-			return nil, nil, errors.New("Bay infrastructure reply has no valid Redis credential")
-		}
-		dsn := url.URL{Scheme: "redis", Host: "relay:6379", User: url.UserPassword("", reply.Redis)}
+		dsn := url.URL{Scheme: "redis", Host: "redis:6379", User: url.UserPassword("", bayInfraPassword(credential, "redis"))}
 		bindings[i.RedisURL] = []byte(dsn.String())
 	}
 	if i.RabbitURL != "" {
-		if !bayDigest.MatchString("sha256:"+reply.Rabbit) || reply.RabbitUser == "" {
-			return nil, nil, errors.New("Bay infrastructure reply has no valid RabbitMQ credential")
-		}
-		dsn := url.URL{Scheme: "amqp", Host: "relay:5672", User: url.UserPassword(reply.RabbitUser, reply.Rabbit), Path: "/" + name}
+		dsn := url.URL{Scheme: "amqp", Host: "rabbitmq:5672", User: url.UserPassword("bay", bayInfraPassword(credential, "rabbitmq")), Path: "/preview"}
 		if i.RabbitQueue != "" {
 			dsn.Path += "/" + i.RabbitQueue
 		}
 		bindings[i.RabbitURL] = []byte(dsn.String())
 	}
 	if i.SearchURL != "" {
-		sum := sha256.Sum256([]byte(name))
-		if reply.Meili == "" || reply.Index != fmt.Sprintf("sb_%x_listings", sum[:16]) {
-			return nil, nil, errors.New("Bay infrastructure reply has no valid Meilisearch binding")
-		}
-		bindings[i.SearchURL] = []byte("http://relay:7700")
-		bindings[i.SearchKey] = []byte(reply.Meili)
-		bindings[i.SearchIndex] = []byte(reply.Index)
+		bindings[i.SearchURL] = []byte("http://meilisearch:7700")
+		bindings[i.SearchKey] = []byte(bayInfraPassword(credential, "meilisearch"))
 	}
-	return bindings, db, nil
+	return bindings
+}
+
+// bayInfraConfig returns the configuration file of one data service. It holds
+// the service password, so it is delivered as a Swarm secret.
+func bayInfraConfig(kind string, credential []byte) (string, []byte) {
+	pw := bayInfraPassword(credential, kind)
+	switch kind {
+	case "redis":
+		return "redis.conf", fmt.Appendf(nil, "bind 0.0.0.0\nport 6379\nprotected-mode yes\nrequirepass %s\nmaxmemory 48mb\nmaxmemory-policy noeviction\nsave \"\"\nappendonly no\ndir /tmp\n", pw)
+	case "rabbitmq":
+		return "rabbitmq.conf", fmt.Appendf(nil, "default_user = bay\ndefault_pass = %s\ndefault_vhost = preview\nvm_memory_high_watermark.absolute = 200MiB\ndisk_free_limit.absolute = 64MiB\nlog.console = true\nlog.file = false\n", pw)
+	default:
+		return "meilisearch.toml", fmt.Appendf(nil, "env = \"production\"\nmaster_key = \"%s\"\nhttp_addr = \"0.0.0.0:7700\"\ndb_path = \"/meili_data/data.ms\"\ndump_dir = \"/meili_data/dumps\"\nsnapshot_dir = \"/meili_data/snapshots\"\nno_analytics = true\nmax_indexing_memory = \"256 MiB\"\nmax_indexing_threads = 1\n", pw)
+	}
+}
+
+// bayInfraService renders one data service task. It never joins the edge
+// network and its configuration arrives only through its secret.
+func bayInfraService(kind, image, instance, secret string, labels map[string]string) (map[string]any, map[string]any) {
+	s := bayService(image, bay.InfraCPU[kind], bay.InfraMemory[kind], instance)
+	target, _ := bayInfraConfig(kind, nil)
+	s["secrets"] = []map[string]any{{"source": secret, "target": target, "mode": 0444}}
+	tmp := map[string]any{"type": "tmpfs", "target": "/tmp", "tmpfs": map[string]any{"size": 16 << 20}}
+	volumes := map[string]any{}
+	switch kind {
+	case "redis":
+		s["user"] = bayInfraUser
+		s["command"] = []string{"redis-server", "/run/secrets/" + target}
+		s["volumes"] = []any{tmp}
+		s["healthcheck"] = bayInfraHealth("CMD-SHELL", `redis-cli --no-auth-warning -a "$(sed -n 's/^requirepass //p' /run/secrets/redis.conf)" ping | grep -qx PONG`)
+	case "rabbitmq":
+		s["user"] = bayInfraUser
+		s["environment"] = map[string]string{"RABBITMQ_CONFIG_FILE": "/run/secrets/" + target}
+		s["volumes"] = []any{tmp, map[string]any{"type": "tmpfs", "target": "/var/lib/rabbitmq", "tmpfs": map[string]any{"size": 64 << 20}}}
+		s["healthcheck"] = bayInfraHealth("CMD", "rabbitmq-diagnostics", "-q", "ping")
+	default:
+		s["environment"] = map[string]string{"MEILI_CONFIG_FILE_PATH": "/run/secrets/" + target}
+		volumes[kind+"_data"] = map[string]any{"driver": "local", "labels": labels}
+		s["volumes"] = []any{tmp, map[string]any{"type": "volume", "source": kind + "_data", "target": "/meili_data"}}
+		s["healthcheck"] = bayInfraHealth("CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:7700/health")
+	}
+	return s, volumes
+}
+
+func bayInfraHealth(test ...string) map[string]any {
+	return map[string]any{"test": test, "interval": "5s", "timeout": "3s", "retries": 12}
 }

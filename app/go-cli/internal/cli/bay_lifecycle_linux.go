@@ -142,8 +142,7 @@ func (h *bayHost) up(ctx context.Context, id bay.Identity, req bay.Request, oper
 		return "", errors.New("Bay requires a healthy single-node Swarm manager")
 	}
 	withDB := h.policy.Database != nil && req.Profile != "web"
-	localDB := withDB && (h.policy.Infrastructure == nil || !h.policy.Infrastructure.PostgreSQL)
-	if localDB {
+	if withDB {
 		if e = h.databaseGuard(ctx); e != nil {
 			return "", e
 		}
@@ -194,7 +193,7 @@ func (h *bayHost) up(ctx context.Context, id bay.Identity, req bay.Request, oper
 		if len(objs) != 0 {
 			return errors.New("Bay namespace already in use")
 		}
-		if localDB {
+		if withDB {
 			roles, databases, err := postgresLedgerOwners(rootAppStateRoot)
 			if err != nil {
 				return err
@@ -223,7 +222,7 @@ func (h *bayHost) up(ctx context.Context, id bay.Identity, req bay.Request, oper
 			return "", err
 		}
 		if ok {
-			if localDB {
+			if withDB {
 				for _, kind := range []string{"database", "role"} {
 					oid, ok, err := postgresObjectOIDContext(ctx, kind, id.Database)
 					if err != nil || !ok || oid != r.DBOIDs[kind] {
@@ -271,6 +270,10 @@ func (h *bayHost) up(ctx context.Context, id bay.Identity, req bay.Request, oper
 		r.CPUm += h.policy.Components[k].CPUm
 		r.MemoryMiB += h.policy.Components[k].MemoryMiB
 	}
+	for _, kind := range r.InfraServices {
+		r.CPUm += bay.InfraCPU[kind]
+		r.MemoryMiB += bay.InfraMemory[kind]
+	}
 	if req.Profile != "web" {
 		for _, worker := range h.policy.Workers {
 			r.CPUm += worker.CPUm
@@ -317,40 +320,29 @@ func (h *bayHost) up(ctx context.Context, id bay.Identity, req bay.Request, oper
 		}()
 	}
 	var dbURL []byte
-	if localDB {
+	if withDB {
 		e = bayShared(func() error { var err error; dbURL, err = h.database(ctx, r); return err })
 		if e != nil {
 			return "", e
 		}
 	}
+	infraMounts := map[string]map[string]string{}
 	if len(r.InfraServices) != 0 {
-		if e = h.save(r, "infrastructure"); e != nil {
-			return "", e
-		}
-		reply, err := h.infrastructure(ctx, "ensure", r)
+		credential, err := h.infraCredential(r)
 		if err != nil {
 			return "", err
 		}
-		bindings, remoteDB, err := bayInfraBindings(h.policy.Infrastructure, id.Database, reply)
-		if err != nil {
-			return "", err
-		}
-		if remoteDB != nil {
-			dbURL = remoteDB
-		}
-		for key, value := range bindings {
+		for key, value := range bayInfraBindings(h.policy.Infrastructure, credential) {
 			secretValues["api"][key] = value
 		}
-		mounts, err := h.secretsFor(ctx, r, map[string][]byte{bayInfraTokenKey: []byte(reply.Token)}, nil)
-		if err != nil {
-			return "", err
-		}
-		r.InfraRelaySecret = mounts[bayInfraTokenKey]
-		if e = h.save(r, "infrastructure"); e != nil {
-			return "", e
+		for _, kind := range r.InfraServices {
+			name, body := bayInfraConfig(kind, credential)
+			if infraMounts[kind], err = h.secretsFor(ctx, r, map[string][]byte{name: body}, nil); err != nil {
+				return "", err
+			}
 		}
 	}
-	mounts := map[string]map[string]string{}
+	mounts := infraMounts
 	warm := true
 	for index, k := range services {
 		if e = h.save(r, "image-"+k); e != nil {
@@ -545,10 +537,8 @@ func (h bayHost) down(ctx context.Context, r *bayRecord) error {
 	if e = bayShared(func() error { return h.dropDB(ctx, r) }); e != nil {
 		return e
 	}
-	if len(r.InfraServices) != 0 {
-		if _, e = h.infrastructure(ctx, "drop", r); e != nil {
-			return e
-		}
+	if e = h.dropInfraCredential(r); e != nil {
+		return e
 	}
 	if objects, e = bayInventory(ctx, r); e != nil || len(objects) != 0 {
 		return errors.New("cannot establish Bay resource absence")

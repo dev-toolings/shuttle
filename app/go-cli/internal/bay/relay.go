@@ -12,7 +12,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"time"
 )
@@ -44,22 +43,8 @@ func Relay(ctx context.Context) error {
 		go func() { errs <- srv.ListenAndServe() }()
 		defer srv.Close()
 	}
-	var infra []string
-	var token, instance string
-	if list := os.Getenv("BAY_INFRA_SERVICES"); list != "" {
-		infra = strings.Split(list, ",")
-		instance = os.Getenv("BAY_INFRA_INSTANCE")
-		b, err := os.ReadFile("/run/secrets/BAY_INFRA_RELAY_TOKEN")
-		if err != nil || !digestHex.MatchString(string(b)) || instance == "" {
-			return errors.New("Bay infrastructure relay credential is unavailable")
-		}
-		token = string(b)
-	}
 	dialDatabase := func() (net.Conn, error) {
 		return net.DialTimeout("unix", "/var/run/postgresql/.s.PGSQL.5432", 3*time.Second)
-	}
-	if slices.Contains(infra, "postgresql") {
-		dialDatabase = func() (net.Conn, error) { return dialInfra(instance, token, "postgresql") }
 	}
 	if db := os.Getenv("BAY_DATABASE"); db != "" {
 		if !dbName.MatchString(db) {
@@ -71,29 +56,6 @@ func Relay(ctx context.Context) error {
 		}
 		defer l.Close()
 		go relayConnections(l, errs, func(c net.Conn) { proxyDatabaseTo(c, db, dialDatabase) })
-	}
-	for _, kind := range infra {
-		if kind == "postgresql" {
-			continue
-		}
-		port := map[string]string{"redis": "6379", "rabbitmq": "5672", "meilisearch": "7700"}[kind]
-		if port == "" {
-			return errors.New("invalid Bay infrastructure relay service")
-		}
-		l, err := net.Listen("tcp", ":"+port)
-		if err != nil {
-			return err
-		}
-		defer l.Close()
-		go relayConnections(l, errs, func(c net.Conn) {
-			defer c.Close()
-			upstream, err := dialInfra(instance, token, kind)
-			if err != nil {
-				return
-			}
-			defer upstream.Close()
-			relayStreams(c, upstream)
-		})
 	}
 	select {
 	case <-ctx.Done():
@@ -114,27 +76,6 @@ func relayConnections(listener net.Listener, errs chan<- error, handle func(net.
 	}
 }
 
-func dialInfra(instance, token, kind string) (net.Conn, error) {
-	c, err := net.DialTimeout("unix", "/run/shuttle-bay-infra/data/socket", 3*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	c.SetDeadline(time.Now().Add(4 * time.Second))
-	var ack [1]byte
-	if _, err = fmt.Fprintln(c, instance, token, kind); err == nil {
-		_, err = io.ReadFull(c, ack[:])
-	}
-	if err != nil || ack[0] != '+' {
-		c.Close()
-		return nil, errors.New("Bay infrastructure data service refused the connection")
-	}
-	c.SetDeadline(time.Time{})
-	return c, nil
-}
-
-// Only the named preview role/database can reach the native Unix socket.
-// Authentication is end-to-end SCRAM; neither the relay nor a branch can
-// choose another database through this listener.
 func proxyDatabaseTo(c net.Conn, db string, dial func() (net.Conn, error)) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
