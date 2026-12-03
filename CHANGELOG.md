@@ -21,6 +21,11 @@
   This replaces the shared Proxmox LXC broker, its adoption mode and its SSH
   link: one development VM now holds a whole preview, and `down` removes it.
 
+- Delete a preview's images on `down` and `gc` unless another preview of the
+  project deploys them, then reclaim their registry blobs when no other
+  operation runs. The disk now grows with live previews only, and an `up`
+  of removed inputs rebuilds from the layer cache.
+
 - Keep the latest reusable Bay layers per component in the VPS registry. Add
   `shuttle bay cache status` and `shuttle bay cache prune --yes` for the shared
   Proxmox builder.

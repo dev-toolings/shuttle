@@ -233,7 +233,8 @@ database relay running while the API and frontend start in sequence. The
 Frontends with a runtime-only API binding can build alongside the API.
 `shuttle bay cache status` reports the Proxmox builder's cache usage and
 `shuttle bay cache prune --yes` clears unused builder cache. Bay keeps the
-published images and the latest per-component layer cache in the VPS registry.
+latest per-component layer cache in the VPS registry, and `down` deletes a
+preview's images unless another preview of the project deploys them.
 Each preview can run its own [Redis, RabbitMQ and Meilisearch](docs/bay.md#preview-data-services)
 inside its stack, next to a database on the host's native PostgreSQL.
 Optional workers run the same digest as the API.

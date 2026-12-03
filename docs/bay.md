@@ -276,10 +276,16 @@ bindings declared as build arguments still affect the image.
 
 Each new build updates `:buildcache` in that project's API or web repository on
 the VPS registry. It contains reusable final-stage layers for subsequent builds,
-including after a worker cache prune or a VM replacement. The finished images
-and their attestations stay in the registry and on the target, respectively.
-Bay deploys a verified image digest and uses that digest to skip rebuilding
-when the recorded inputs match. The cache tag can move independently.
+including after a worker cache prune or a VM replacement. Bay deploys a
+verified image digest and uses that digest to skip rebuilding when the
+recorded inputs match. The cache tag can move independently.
+
+`down`, and so `gc`, deletes the preview's images that no other recorded
+preview of the project deploys: the node copy, the registry manifest and the
+attestations that name it. The registry garbage collector then reclaims their
+blobs, but only while no other operation runs on the host; otherwise a later
+removal or deploy reclaims them. An `up` with the same inputs afterwards
+rebuilds from the layer cache.
 
 ## Preview data services
 
@@ -409,6 +415,6 @@ GC uses host time for expiry. An optional `gc_remotes` map records canonical
 HTTPS Git authorities by repository key. Only a branch previously witnessed
 on its configured remote can be removed for remote disappearance. An
 unavailable remote is reported and an independently expired preview can
-still be collected. Registry attestations, images, shared provider objects
-and source worktrees are retained. Install the optional agent workflow with
+still be collected. Shared provider objects and source worktrees are
+retained. Install the optional agent workflow with
 `shuttle skills install --scope user`.

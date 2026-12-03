@@ -306,7 +306,12 @@ func (h *bayHost) mutate(ctx context.Context, plan rootplan.Plan, req bay.Reques
 			}
 		}
 		message = "Removed " + r.Branch
-		return h.down(ctx, r)
+		if err = h.down(ctx, r); err != nil {
+			return err
+		}
+		// The collector runs only while this is the sole operation on the
+		// host; otherwise a later removal or deploy reclaims the blobs.
+		return bayCollectRegistry(id.Stack, op)
 	})
 	if e != nil {
 		if r, readErr := h.read(h.recordPath(id.Key)); readErr == nil {
@@ -349,6 +354,7 @@ func (h bayHost) gc(ctx context.Context, p rootplan.Plan) (string, error) {
 }
 
 var bayWorker = runBayWorker
+var bayCollectRegistry = collectRootRegistryGarbageAlone
 
 func (h bayHost) worker(ctx context.Context, w bayWork) (bayWorkResult, error) {
 	return bayWorker(ctx, h.policy.BuildUser, w)

@@ -72,6 +72,74 @@ func checkBayImageDigest(ctx context.Context, repo, digest string) (bool, error)
 	}
 	return true, nil
 }
+
+var bayDeleteManifest = deleteBayManifest
+
+// deleteBayManifest drops every tag that points at digest. Its blobs stay on
+// disk until the registry garbage collector runs.
+func deleteBayManifest(ctx context.Context, repo, digest string) error {
+	if !bayDigest.MatchString(digest) {
+		return errors.New("invalid Bay image digest")
+	}
+	u := "http://127.0.0.1:5000/v2/" + strings.TrimPrefix(repo, "127.0.0.1:5000/") + "/manifests/" + digest
+	req, e := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
+	if e != nil {
+		return e
+	}
+	res, e := rootLoopbackRegistryClient(5 * time.Second).Do(req)
+	if e != nil {
+		return e
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusAccepted && res.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("registry refused to delete a %s image: HTTP %d", repo, res.StatusCode)
+	}
+	return nil
+}
+
+// releaseImages removes the preview's images that no other recorded preview of
+// the project deploys: the node copy, the registry manifest and the build
+// attestations that name it. A later up with the same inputs rebuilds.
+func (h bayHost) releaseImages(ctx context.Context, r *bayRecord) error {
+	rows, e := h.all()
+	if e != nil {
+		return e
+	}
+	used := map[string]bool{}
+	for _, o := range rows {
+		if o.Identity.Key != r.Identity.Key {
+			for _, ref := range o.Images {
+				used[ref] = true
+			}
+		}
+	}
+	dir := filepath.Join(h.root, "attestations")
+	attestations, e := os.ReadDir(dir)
+	if e != nil && !os.IsNotExist(e) {
+		return e
+	}
+	for k, ref := range r.Images {
+		if used[ref] {
+			continue
+		}
+		if _, e = bayDocker(ctx, nil, "image", "rm", ref); e != nil && !dockerObjectAbsent("image", ref, e.Error()) {
+			return e
+		}
+		digest := bay.ImageDigest(ref)
+		if e = bayDeleteManifest(ctx, bay.ImageRepository(h.project, k), digest); e != nil {
+			return e
+		}
+		for _, a := range attestations {
+			f := filepath.Join(dir, a.Name())
+			if b, _ := os.ReadFile(f); string(b) == digest {
+				if e = os.Remove(f); e != nil && !os.IsNotExist(e) {
+					return e
+				}
+			}
+		}
+	}
+	return nil
+}
 func (h bayHost) build(ctx context.Context, r *bayRecord, k string) (string, bool, error) {
 	c := h.policy.Components[k]
 	args := map[string]string{}
@@ -550,6 +618,9 @@ func (h bayHost) down(ctx context.Context, r *bayRecord) error {
 	}
 	if disk, e := bayReadFragment(bayFragmentPath(r)); e != nil || disk != "" {
 		return errors.New("route fragment absence unverified")
+	}
+	if e = h.releaseImages(ctx, r); e != nil {
+		return e
 	}
 	return bayShared(func() error {
 		if e := h.verifyAbsent(ctx, r.Identity, r.DBIntent); e != nil {

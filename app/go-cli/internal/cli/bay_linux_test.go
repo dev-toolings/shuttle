@@ -35,6 +35,9 @@ func testBay(t *testing.T) bayHost {
 	if e := p.Validate("demo"); e != nil {
 		t.Fatal(e)
 	}
+	collect := bayCollectRegistry
+	t.Cleanup(func() { bayCollectRegistry = collect })
+	bayCollectRegistry = func(string, string) error { return nil }
 	return bayHost{root: root + "/state", project: "demo", owner: key, policy: p, policyHash: bayHash(p), now: time.Now, coordinator: coord.New(coord.Options{Root: root + "/ops", LockPath: root + "/coord.lock"})}
 }
 func TestBayManifestIsolatesBindingsAndBudgets(t *testing.T) {
@@ -242,6 +245,58 @@ func TestBayCleanupRetryAndGC(t *testing.T) {
 	}
 	if _, e = h.mutate(t.Context(), p, req, nil); e != nil {
 		t.Fatalf("repeated down: %v", e)
+	}
+}
+
+func TestBayReleaseKeepsImagesAnotherPreviewDeploys(t *testing.T) {
+	h := testBay(t)
+	oldDocker, oldDelete, oldShared := bayDocker, bayDeleteManifest, bayShared
+	t.Cleanup(func() { bayDocker, bayDeleteManifest, bayShared = oldDocker, oldDelete, oldShared })
+	bayShared = func(f func() error) error { return f() }
+	own, shared := "sha256:"+strings.Repeat("1", 64), "sha256:"+strings.Repeat("2", 64)
+	api, web := bay.ImageRepository(h.project, "api"), bay.ImageRepository(h.project, "web")
+	var removed, deleted []string
+	bayDocker = func(_ context.Context, _ io.Reader, args ...string) (string, error) {
+		removed = append(removed, strings.Join(args, " "))
+		return "", nil
+	}
+	bayDeleteManifest = func(_ context.Context, repo, digest string) error {
+		deleted = append(deleted, repo+"@"+digest)
+		return nil
+	}
+	records := map[string]*bayRecord{}
+	for branch, images := range map[string]map[string]string{"one": {"api": api + "@" + own, "web": web + "@" + shared}, "two": {"web": web + "@" + shared}} {
+		id, _ := bay.Names(h.project, "repo", branch, h.policy.Domain)
+		r, e := h.admit(id, bay.Request{Profile: "full", Branch: branch}, "instance-"+branch, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		r.Images = images
+		if e = h.save(r, "ready"); e != nil {
+			t.Fatal(e)
+		}
+		records[branch] = r
+	}
+	dir := filepath.Join(h.root, "attestations")
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	for name, digest := range map[string]string{"own": own, "shared": shared} {
+		if e := os.WriteFile(filepath.Join(dir, name), []byte(digest), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := h.releaseImages(t.Context(), records["one"]); e != nil {
+		t.Fatal(e)
+	}
+	if fmt.Sprint(removed) != "[image rm "+api+"@"+own+"]" || fmt.Sprint(deleted) != "["+api+"@"+own+"]" {
+		t.Fatalf("removed %v and deleted %v", removed, deleted)
+	}
+	if _, e := os.Stat(filepath.Join(dir, "own")); !os.IsNotExist(e) {
+		t.Fatal("kept the attestation of a deleted image")
+	}
+	if _, e := os.Stat(filepath.Join(dir, "shared")); e != nil {
+		t.Fatal("dropped the attestation another preview still deploys")
 	}
 }
 
