@@ -525,6 +525,15 @@ endpoint is healthy. A health failure rolls back. A healthy release that only
 overruns its budget is kept and the command succeeds, reporting the measured
 duration and which budget to raise.
 
+Every deploy that is not a `--dry-run` also leaves a summary on the workstation
+in `~/.config/shuttle/history/<app>/YYYY-MM-DD_HH-MM-SS-deploy.log` (local
+time, mode 0600): `status` (`success` or `failed`), `started`, `finished`,
+`total`, then `build`, `push` and `promotion` when they were measured (Compose
+measures promotion only), and `error` with the first line of a failure. Before
+writing, the deploy removes the `*-deploy.log` files of that application last
+modified more than seven days ago. Failing to write the history prints a warning
+and never changes the deploy result.
+
 Convergence means the tasks Swarm wants running are running and carry the images
 the applied stack declares, rather than `running == desired`, which a `start-first`
 rolling update satisfies before it has begun. The wait is therefore the only one

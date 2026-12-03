@@ -135,7 +135,7 @@ func newInfraRecreateCommand(flags *configFlags) *cobra.Command {
 			if err := runSetup(cmd, setup); err != nil {
 				return err
 			}
-			if err := deploySwarm(project.cfg, false, false, memoryBudgetStrict, time.Now()); err != nil {
+			if err := deploySwarm(project.cfg, false, false, memoryBudgetStrict, nil, time.Now()); err != nil {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "Infrastructure recreated and application deployment proven healthy.")

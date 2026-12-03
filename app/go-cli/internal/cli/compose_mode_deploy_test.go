@@ -287,7 +287,7 @@ func TestComposeDryRunUsesAttemptIdentityForDirectoryAndManifest(t *testing.T) {
 	var previous string
 	for i := 0; i < 2; i++ {
 		out := captureStdout(t, func() {
-			if err := deployCompose(cfg, true, true); err != nil {
+			if err := deployCompose(cfg, true, true, nil); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -390,7 +390,7 @@ func TestComposeHostBuildLocalRefusalReleasesLock(t *testing.T) {
 		}
 		return ssh.Result{Stdout: string(out)}
 	}
-	err := deployCompose(cfg, false, false)
+	err := deployCompose(cfg, false, false, nil)
 	if err == nil || !strings.Contains(err.Error(), "private.key") {
 		t.Fatalf("expected local secret refusal: %v", err)
 	}
