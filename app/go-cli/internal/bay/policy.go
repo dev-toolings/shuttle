@@ -102,7 +102,7 @@ func (i Infrastructure) Image(kind string) string {
 
 // InfraCPU and InfraMemory are the fixed task limits of each data service.
 // The service configuration keeps its own memory below the task limit.
-var InfraCPU = map[string]int{"redis": 100, "rabbitmq": 250, "meilisearch": 300}
+var InfraCPU = map[string]int{"redis": 100, "rabbitmq": 500, "meilisearch": 300}
 var InfraMemory = map[string]int{"redis": 64, "rabbitmq": 320, "meilisearch": 512}
 
 var name = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)

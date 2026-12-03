@@ -111,21 +111,23 @@ func bayInfraService(kind, image, instance, secret string, labels map[string]str
 		s["user"] = bayInfraUser
 		s["command"] = []string{"redis-server", "/run/secrets/" + target}
 		s["volumes"] = []any{tmp}
-		s["healthcheck"] = bayInfraHealth("CMD-SHELL", `redis-cli --no-auth-warning -a "$$(sed -n 's/^requirepass //p' /run/secrets/redis.conf)" ping | grep -qx PONG`)
+		s["healthcheck"] = bayInfraHealth("3s", "CMD-SHELL", `redis-cli --no-auth-warning -a "$$(sed -n 's/^requirepass //p' /run/secrets/redis.conf)" ping | grep -qx PONG`)
 	case "rabbitmq":
 		s["user"] = bayInfraUser
 		s["environment"] = map[string]string{"RABBITMQ_CONFIG_FILE": "/run/secrets/" + target}
 		s["volumes"] = []any{tmp, map[string]any{"type": "tmpfs", "target": "/var/lib/rabbitmq", "tmpfs": map[string]any{"size": 128 << 20}}}
-		s["healthcheck"] = bayInfraHealth("CMD", "rabbitmq-diagnostics", "-q", "check_local_alarms")
+		s["healthcheck"] = bayInfraHealth("20s", "CMD", "rabbitmq-diagnostics", "-q", "check_local_alarms")
 	default:
 		s["environment"] = map[string]string{"MEILI_CONFIG_FILE_PATH": "/run/secrets/" + target}
 		volumes[kind+"_data"] = map[string]any{"driver": "local", "labels": labels}
 		s["volumes"] = []any{tmp, map[string]any{"type": "volume", "source": kind + "_data", "target": "/meili_data"}}
-		s["healthcheck"] = bayInfraHealth("CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:7700/health")
+		s["healthcheck"] = bayInfraHealth("3s", "CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:7700/health")
 	}
 	return s, volumes
 }
 
-func bayInfraHealth(test ...string) map[string]any {
-	return map[string]any{"test": test, "interval": "5s", "timeout": "3s", "retries": 12}
+// bayInfraHealth leaves a slow first boot its start period: RabbitMQ's
+// Erlang CLI alone takes several seconds under its CPU limit.
+func bayInfraHealth(timeout string, test ...string) map[string]any {
+	return map[string]any{"test": test, "interval": "5s", "timeout": timeout, "retries": 12, "start_period": "90s"}
 }

@@ -300,7 +300,7 @@ application keeps its usual index names. One root-only credential file per
 preview, next to the ledger, derives every password. A repeated `up` keeps
 it, and `down` removes it after the services are gone. Each service gets a
 fixed task limit counted in the profile budget: Redis 100 millicpus and
-64 MiB, RabbitMQ 250 and 320 MiB, Meilisearch 300 and 512 MiB. Redis and
+64 MiB, RabbitMQ 500 and 320 MiB, Meilisearch 300 and 512 MiB. Redis and
 RabbitMQ keep their data in memory. Meilisearch keeps its index on a
 preview-owned volume that `down` removes.
 
