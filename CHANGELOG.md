@@ -1,5 +1,12 @@
 # Shuttle: active changes
 
+## Deploy history
+
+- `shuttle deploy` writes one summary per real deploy to
+  `~/.config/shuttle/history/<app>/YYYY-MM-DD_HH-MM-SS-deploy.log` with its
+  status and measured durations, and removes that application's summaries
+  older than seven days.
+
 ## Documentation cleanup
 
 - `docs/release-security.md` is merged into `docs/releasing.md`, which now

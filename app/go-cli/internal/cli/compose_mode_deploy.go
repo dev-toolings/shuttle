@@ -30,7 +30,7 @@ var composeHostConnector = connectComposeHost
 // It deliberately mirrors deploySwarm step for step where the two agree, and
 // says where they do not: nothing here is signed, nothing runs as root, and
 // the hardening in the rendered file is enforced by nobody but the renderer.
-func deployCompose(cfg *config.Config, skipBuild bool, dryRun bool, commandStartedAt ...time.Time) (deployErr error) {
+func deployCompose(cfg *config.Config, skipBuild bool, dryRun bool, stages *deployStageDurations, commandStartedAt ...time.Time) (deployErr error) {
 	totalStartedAt := time.Now()
 	if len(commandStartedAt) == 1 && !commandStartedAt[0].IsZero() {
 		totalStartedAt = commandStartedAt[0]
@@ -372,6 +372,9 @@ func deployCompose(cfg *config.Config, skipBuild bool, dryRun bool, commandStart
 	fmt.Println()
 	totalDuration := time.Since(totalStartedAt)
 	output.Detail("Timing total: %s", formatDeployDuration(totalDuration))
+	if stages != nil {
+		*stages = deployStageDurations{Promotion: promotionDuration, Total: totalDuration}
+	}
 	reportDeploySLO(measureDeploySLO(cfg.Deploy, promotionDuration, totalDuration))
 	output.OK("Compose deploy complete (%s as %s)", host.project(), composeAccount(cfg))
 	return nil

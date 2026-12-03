@@ -43,10 +43,18 @@ func newDeployCommand() *cobra.Command {
 				}
 				return composeBreakLock(cfg, cmd.InOrStdin(), cmd.OutOrStdout())
 			}
+			var stages deployStageDurations
+			strategy := "swarm"
 			if cfg.UsesCompose() {
-				return deployCompose(cfg, skipBuild, dryRun, startedAt)
+				strategy = "compose"
+				err = deployCompose(cfg, skipBuild, dryRun, &stages, startedAt)
+			} else {
+				err = deploySwarm(cfg, skipBuild, dryRun, policy, &stages, startedAt)
 			}
-			return deploySwarm(cfg, skipBuild, dryRun, policy, startedAt)
+			if !dryRun {
+				recordDeployHistory(cfg.App, strategy, startedAt, time.Now(), stages, err)
+			}
+			return err
 		},
 	}
 	addConfigFlags(cmd, &flags)

@@ -195,7 +195,7 @@ type swarmRestart struct {
 	MaxAttempts int    `yaml:"max_attempts"`
 }
 
-func deploySwarm(cfg *config.Config, skipBuild bool, dryRun bool, memoryPolicy memoryBudgetPolicy, commandStartedAt ...time.Time) (deployErr error) {
+func deploySwarm(cfg *config.Config, skipBuild bool, dryRun bool, memoryPolicy memoryBudgetPolicy, stages *deployStageDurations, commandStartedAt ...time.Time) (deployErr error) {
 	var operation *remoteOperation
 	// Registered first, executed last: writer cleanup contributes to deployErr
 	// before the durable reservation can be finalized.
@@ -634,8 +634,11 @@ func deploySwarm(cfg *config.Config, skipBuild bool, dryRun bool, memoryPolicy m
 	// made the total budget unreachable: an over-budget promotion aborted the
 	// command before the total was ever compared, so anything reading the total
 	// line never saw it.
-	return finishSwarmDeploy(cfg.Deploy, promotionDuration, totalDuration,
-		deployStageDurations{Build: buildDuration, Push: pushDuration, Promotion: promotionDuration, Total: totalDuration},
+	measured := deployStageDurations{Build: buildDuration, Push: pushDuration, Promotion: promotionDuration, Total: totalDuration}
+	if stages != nil {
+		*stages = measured
+	}
+	return finishSwarmDeploy(cfg.Deploy, promotionDuration, totalDuration, measured,
 		cachePolicy.Build.ProgressResults.snapshot(), firstRelease)
 }
 
