@@ -204,7 +204,14 @@ func NewRootHelperCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		trusted, err := rootplan.ReadTrustedKey(rootHelperTrustedKey)
+		keyPath := rootHelperTrustedKey
+		if plan.Action == "bay" {
+			if plan.Bay == nil || !rootAppName.MatchString(plan.Bay.Request.Project) {
+				return errors.New("invalid bay project")
+			}
+			keyPath = bayPolicyRoot + "/" + plan.Bay.Request.Project + ".pub"
+		}
+		trusted, err := rootplan.ReadTrustedKey(keyPath)
 		if err != nil {
 			return fmt.Errorf("load root-operation trust anchor: %w", err)
 		}
@@ -215,6 +222,11 @@ func NewRootHelperCommand() *cobra.Command {
 			// lines that follow it.
 			rootLog("action=%q refused: %v", plan.Action, err)
 			return err
+		}
+		if plan.Action != "bay" {
+			if err := protectBayNamespace(plan); err != nil {
+				return err
+			}
 		}
 		if plan.Action != "run" {
 			if err := refuseRootHelperMutationDuringMigration(plan.Action); err != nil {
@@ -228,6 +240,12 @@ func NewRootHelperCommand() *cobra.Command {
 		var protocolOutput []byte
 		rootLog("action=%s digest=%s begin", plan.Action, plan.Digest)
 		switch plan.Action {
+		case "bay":
+			if len(payload) != 0 {
+				return errors.New("bay does not accept an unsigned payload")
+			}
+			jsonProtocol = true
+			protocolOutput, err = runRootBay(cmd.Context(), plan, trusted)
 		case "operation-writer-register", "operation-writers-close", "operation-writers-commit":
 			if len(payload) != 0 {
 				return errors.New("writer transition does not accept a payload")

@@ -34,6 +34,7 @@ func NewRootCommand() *cobra.Command {
 	status.AddCommand(monitoringSubcommands()...)
 	root.AddCommand(
 		newBackupCommand(),
+		newBayCommand(),
 		newInitCommand(),
 		newDebugCommand(),
 		newDeployCommand(),

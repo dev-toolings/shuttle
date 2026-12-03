@@ -249,3 +249,21 @@ func TestDecodeRetainedImagesDropsLegacyDigestOnlyCaddy(t *testing.T) {
 		t.Fatalf("legacy caddy edge refused on deploy: %v %v", images, err)
 	}
 }
+
+func TestCustomCaddyDigestSurvivesSetupAndRetainedState(t *testing.T) {
+	image := "ghcr.io/operator/caddy-cloudflare@sha256:" + strings.Repeat("a", 64)
+	cfg := &config.Config{Caddy: config.Caddy{Image: image}}
+	previous := infraResolverForRun
+	infraResolverForRun = fakeInfraResolver{"registry:3": "sha256:" + strings.Repeat("b", 64)}
+	t.Cleanup(func() { infraResolverForRun = previous })
+	retained, err := decodeRetainedInfrastructureImages(`{"caddy":"` + image + `"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resolveConfiguredInfrastructure(context.Background(), cfg, true, retained); err != nil {
+		t.Fatal(err)
+	}
+	if got := caddyImage(cfg.Caddy); got != image || !strings.Contains(setupCaddyStack(got, cfg.Caddy), image) {
+		t.Fatalf("setup lost the custom Caddy digest: %s", got)
+	}
+}

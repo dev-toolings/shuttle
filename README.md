@@ -185,6 +185,15 @@ replacement operator and its key. The provider's console remains the way back if
 every key is lost; a known root password does not open SSH root, which stays
 disabled.
 
+### Commissioning the first HTTPS domain
+
+Use `setup --adopt --first-domain HOST` to commission a dedicated HTTPS health
+endpoint on an empty existing Shuttle edge. This operation checks the running
+Caddy configuration, the route directory and Swarm inventory, then verifies a
+fresh response from the origin and the workstation before committing.
+See [first-domain setup](docs/operations.md#commissioning-the-first-https-domain)
+for the dry run, DNS-01 setup and rollback behavior.
+
 ### Helper binary and updates
 
 From Linux, `setup` can install the running executable as the helper. From macOS
@@ -204,12 +213,32 @@ the provider's root console.
 
 ## Commands
 
-The public interface has exactly seventeen commands:
+The public interface has eighteen commands:
 
 ```text
-init  infra  setup  deploy  backup  doctor  debug  helper  status  logs
+init  infra  setup  deploy  bay  backup  doctor  debug  helper  status  logs
 secrets  skills  run  rollback  destroy  update  operations
 ```
+
+On a development VM or VPS, `shuttle bay up <branch> --profile api|web|full`
+publishes a branch preview. The [Bay operator guide](docs/bay.md) covers
+host preparation, project signing keys, resource budgets, external HTTPS
+verification and resumable removal. The optional `shuttle-bay` agent skill
+ships with `shuttle skills install`. For DNS-01, set `caddy.image` to an
+operator-selected image that includes the DNS provider, pinned by SHA-256 digest.
+The optional Proxmox workstation controller creates and reuses a dedicated
+six-vCPU, 12-GiB VM for builds and external probes. A full preview keeps its
+database relay running while the API and frontend start in sequence. The
+[Terraform defaults](infra/bay-proxmox/main.tf) provision the shared worker.
+Frontends with a runtime-only API binding can build alongside the API.
+`shuttle bay cache status` reports the Proxmox builder's cache usage and
+`shuttle bay cache prune --yes` clears unused builder cache. Bay keeps the
+published images and the latest per-component layer cache in the VPS registry.
+The [shared Bay infrastructure](docs/bay.md#shared-preview-dependencies-on-proxmox)
+can allocate PostgreSQL, Redis, RabbitMQ and Meilisearch resources per branch
+on one private Proxmox LXC. An [existing service LXC](docs/bay.md#adopt-an-existing-service-lxc)
+can host the Bay broker after its backend preflight passes. Optional workers
+run the same digest as the API.
 
 For an existing platform-owned Swarm, see
 [existing-stack deployments](docs/existing-stack.md). After a digest-verified

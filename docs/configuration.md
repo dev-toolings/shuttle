@@ -54,7 +54,9 @@ with previous releases.
 
 `caddy.image` may select another official Caddy tag. Setup resolves that tag to
 an immutable digest before installing the shared edge. Leaving the field out
-tracks Caddy 2 automatically.
+tracks Caddy 2 automatically. A custom Caddy image, for example one containing a
+DNS-01 provider, must include a SHA-256 digest. Setup retains that exact
+image reference.
 
 Only one host is accepted. `retention.postgres_backups` controls how many of the
 newest local PostgreSQL backup files the host keeps, from 1 to 7. It counts

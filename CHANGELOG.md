@@ -7,6 +7,45 @@
   status and measured durations, and removes that application's summaries
   older than seven days.
 
+## Branch previews on a single development host
+
+- Adopt an existing Proxmox service LXC without applying the new-host
+  bootstrap. Check its local backends before enabling the broker and allow
+  a separate PostgreSQL port and a lower shared preview quota.
+
+- Allocate branch-owned PostgreSQL, Redis, RabbitMQ and Meilisearch resources
+  on a private shared Proxmox LXC. Converge optional workers with their API and
+  verify infrastructure cleanup through the existing Bay down and GC paths.
+
+- Keep the latest reusable Bay layers per component in the VPS registry. Add
+  `shuttle bay cache status` and `shuttle bay cache prune --yes` for the shared
+  Proxmox builder.
+
+- Added default Terraform configuration for the shared Proxmox builder and runtime-only API bindings for parallel full-preview builds and independent frontend image reuse.
+
+- Keep the Bay relay task stable across migration, API and web deployment so a frontend rollout preserves the API database connection.
+
+- Bay down and GC wait for exited Swarm task containers to release preview volumes before removing them.
+
+- Added first-use Proxmox VM provisioning and reuse from a trusted workstation controller for Bay builds and HTTPS probes.
+
+- Setup now preserves an explicitly digest-pinned custom Caddy image, including a DNS-01 provider, across image resolution and rendering.
+
+- Added `shuttle bay up`, `ls`, `logs`, `down` and `gc` with operator-defined
+  component bindings, a dedicated signed helper action, preview ownership
+  records, private Swarm networks and native PostgreSQL isolation checks.
+- Added private tunnel origins, DNS-01 routing, external HTTPS identity
+  verification and the bundled `shuttle-bay` workflow. See [Bay](docs/bay.md).
+
+## First HTTPS domain on an empty shared edge
+
+- `setup --adopt --first-domain HOST` can commission an operator-owned health
+  endpoint after the last application is retired. Shuttle proves the edge is
+  empty, preserves its storage, and verifies a fresh HTTPS response at the
+  origin and from the workstation. If verification fails it rolls back.
+- The dedicated health route supports Cloudflare DNS-01 through an existing
+  Swarm secret. Caddy health checks load the same secret mapping as the server.
+
 ## Documentation cleanup
 
 - `docs/release-security.md` is merged into `docs/releasing.md`, which now

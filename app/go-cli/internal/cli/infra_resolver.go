@@ -148,6 +148,9 @@ func resolveInfrastructureImage(ctx context.Context, resolver infraResolver, rep
 }
 
 func validRetainedInfrastructureReference(repo, reference string) bool {
+	if repo == "caddy" && config.IsPinnedCustomCaddyImage(reference) {
+		return true
+	}
 	if reference == "" {
 		return false
 	}
@@ -194,7 +197,7 @@ func resolveConfiguredInfrastructure(ctx context.Context, cfg *config.Config, in
 		// the legacy `init` default and is handled as unset elsewhere.
 		if infrastructureOverrideIsExact(image.repo, image.override) {
 			if !validRetainedInfrastructureReference(image.repo, image.override) {
-				return fmt.Errorf("resolve %s infrastructure image: configured image %q is not an official %s reference with a valid digest", image.repo, image.override, image.repo)
+				return fmt.Errorf("resolve %s infrastructure image: configured image %q is not an allowed reference with a valid digest", image.repo, image.override)
 			}
 			cfg.ResolvedInfrastructure[image.repo] = image.override
 			continue
@@ -218,6 +221,9 @@ func resolveConfiguredInfrastructure(ctx context.Context, cfg *config.Config, in
 // written instead of being resolved. `doctor --outdated` asks the same
 // question, so both read it here.
 func infrastructureOverrideIsExact(repo, override string) bool {
+	if repo == "caddy" && config.IsPinnedCustomCaddyImage(override) {
+		return true
+	}
 	return strings.Contains(override, "@sha256:") && (repo == "redis" || repo == "rabbitmq" || strings.Contains(strings.SplitN(override, "@", 2)[0], ":"))
 }
 
@@ -281,7 +287,7 @@ var runSetupRetainedStateProbe = func(client *shuttlessh.Client, app string, sud
 }
 
 // retainedInfrastructureImagesFromProbe turns the probe output into the
-// running references. Every reported reference must be an official image with
+// running references. Every reported reference must be an allowed image with
 // a valid digest; otherwise setup stops rather than resolve around it.
 func retainedInfrastructureImagesFromProbe(result shuttlessh.Result) (map[string]string, error) {
 	if result.Code != 0 {

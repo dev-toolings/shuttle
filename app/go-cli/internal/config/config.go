@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/bay"
 	"net"
 	"os"
 	"path/filepath"
@@ -20,9 +21,10 @@ import (
 )
 
 type Config struct {
-	Version int    `yaml:"version" json:"version"`
-	App     string `yaml:"app" json:"app"`
-	Domain  any    `yaml:"domain" json:"domain"`
+	Bay     *bay.Policy `json:"bay,omitempty" yaml:"bay,omitempty"`
+	Version int         `yaml:"version" json:"version"`
+	App     string      `yaml:"app" json:"app"`
+	Domain  any         `yaml:"domain" json:"domain"`
 	// Expose declares whether the application is reachable from the internet.
 	// "public" (the default) publishes it on a domain through the shared edge.
 	// "internal" deploys it with no domain, no route and no origin proof: the
@@ -912,6 +914,8 @@ type Notifications struct {
 }
 
 type Caddy struct {
+	// TunnelOnly keeps listeners inside the edge overlay on a privately administered development host.
+	TunnelOnly bool `yaml:"tunnel_only,omitempty" json:"tunnel_only,omitempty"`
 	// DataVolume names an existing Docker volume to mount as Caddy's /data,
 	// instead of the volume Shuttle would create. /data holds the ACME account
 	// and every issued certificate, so an edge that adopts an existing
@@ -1108,6 +1112,15 @@ func loadFile(path string) (*Config, error) {
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil {
 		return nil, err
+	}
+	if cfg.Bay != nil {
+		var keys map[string]yaml.Node
+		if err := yaml.Unmarshal(data, &keys); err != nil {
+			return nil, err
+		}
+		if _, exists := keys["dev"]; exists {
+			return nil, errors.New("dev is not supported with bay")
+		}
 	}
 	return &cfg, nil
 }
@@ -1494,6 +1507,11 @@ func applyDefaults(cfg *Config) {
 var appNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 func validate(cfg *Config) error {
+	if cfg.Bay != nil {
+		if err := cfg.Bay.Validate(cfg.App); err != nil {
+			return err
+		}
+	}
 	if cfg.Version != 2 {
 		return fmt.Errorf("unsupported configuration version %d: Shuttle requires version: 2", cfg.Version)
 	}

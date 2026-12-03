@@ -1,0 +1,17 @@
+[Unit]
+Description=Shuttle Bay preview infrastructure
+After=network.target postgresql.service rabbitmq-server.service shuttle-bay-meili.service
+
+[Service]
+EnvironmentFile=-/etc/shuttle-bay-infra/broker.env
+ExecStartPre=/usr/bin/python3 /usr/local/libexec/shuttle-bay-infra.py --check
+ExecStart=/usr/bin/python3 /usr/local/libexec/shuttle-bay-infra.py
+StateDirectory=shuttle-bay-infra
+StateDirectoryMode=0700
+RuntimeDirectory=shuttle-bay-infra
+RuntimeDirectoryMode=0700
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

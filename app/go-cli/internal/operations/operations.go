@@ -85,6 +85,7 @@ var globalKinds = map[string]bool{
 // stacks share nothing a promotion writes except the edge reload and the
 // registry collector, which are now serialised on their own locks by the helper.
 var applicationKinds = map[string]bool{
+	"bay":          true,
 	"secrets-sync": true,
 	"deploy":       true, "rollback": true, "run": true,
 }
@@ -658,27 +659,31 @@ func (c *Coordinator) executeConcurrentPhase(ctx context.Context, request PhaseR
 		return errors.New("only an application-scoped phase may run concurrently")
 	}
 	err := c.withFileLock(ctx, c.applicationLockPath(request.App), c.lockWait, func() error {
-		var record Record
-		if err := c.withLock(ctx, func() error {
-			var beginErr error
-			record, beginErr = c.beginPhaseLocked(request)
-			return beginErr
-		}); err != nil {
-			return err
-		}
-		mutationErr := c.runPhaseMutation(ctx, request, record, mutate, c.holdJournalBriefly)
-		// The outcome is worth waiting longer for than a reservation: giving up
-		// here leaves an open phase that only lease expiry can turn into
-		// recovery_required. Four ordinary waits cover any journal transition.
-		return c.withLockPatiently(ctx, 4, func() error {
-			return c.finishPhaseLocked(request, mutationErr)
-		})
+		return c.runApplicationPhaseLocked(ctx, request, mutate)
 	})
 	var busy *lockBusyError
 	if errors.As(err, &busy) && busy.path == c.applicationLockPath(request.App) {
 		return fmt.Errorf("an earlier executor of application %s still holds its lock: %w", request.App, err)
 	}
 	return err
+}
+
+func (c *Coordinator) runApplicationPhaseLocked(ctx context.Context, request PhaseRequest, mutate func(context.Context, Record) error) error {
+	var record Record
+	if err := c.withLock(ctx, func() error {
+		var beginErr error
+		record, beginErr = c.beginPhaseLocked(request)
+		return beginErr
+	}); err != nil {
+		return err
+	}
+	mutationErr := c.runPhaseMutation(ctx, request, record, mutate, c.holdJournalBriefly)
+	// The outcome is worth waiting longer for than a reservation: giving up
+	// here leaves an open phase that only lease expiry can turn into
+	// recovery_required. Four ordinary waits cover any journal transition.
+	return c.withLockPatiently(ctx, 4, func() error {
+		return c.finishPhaseLocked(request, mutationErr)
+	})
 }
 
 // beginPhaseLocked validates a phase request against its durable record and

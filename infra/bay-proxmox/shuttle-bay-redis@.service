@@ -1,0 +1,18 @@
+[Unit]
+Description=Private Redis for Shuttle preview %i
+
+[Service]
+DynamicUser=yes
+RuntimeDirectory=sb-redis-%i
+WorkingDirectory=/run/sb-redis-%i
+RuntimeDirectoryMode=0700
+LoadCredential=redis.conf:/var/lib/shuttle-bay-infra/redis/%i.conf
+ExecStart=/usr/bin/redis-server %d/redis.conf
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=112M
+CPUQuota=50%
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

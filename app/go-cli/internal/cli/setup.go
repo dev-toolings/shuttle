@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -40,6 +41,7 @@ type setupOptions struct {
 	retained    []string
 	dryRun      bool
 	yes         bool
+	firstDomain string
 	// adopt opts a host that is already in service into convergence. It is the
 	// only thing that relaxes the first-contact user or the foreign-resource
 	// refusal; without it every check below behaves exactly as it did before
@@ -169,6 +171,9 @@ func newSetupCommand() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("first-domain") {
+				return runSetupFirstDomain(cmd, options)
+			}
 			return runSetup(cmd, options)
 		},
 	}
@@ -183,6 +188,7 @@ func newSetupCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&options.dryRun, "dry-run", false, "perform the verified read-only preflight and print the convergence plan")
 	cmd.Flags().BoolVar(&options.yes, "yes", false, "confirm the remote setup")
 	cmd.Flags().BoolVar(&options.adopt, "adopt", false, "converge a host already in service: allow a sudo user at first contact and survey the existing deployment instead of refusing it")
+	cmd.Flags().StringVar(&options.firstDomain, "first-domain", "", "with --adopt, commission a dedicated HTTPS health domain on an empty shared edge")
 	cmd.Flags().BoolVar(&options.allowReboot, "allow-reboot", false, "with --adopt, allow this run to complete a reboot the host's packages already require")
 	cmd.Flags().BoolVar(&options.cutoverEdge, "cutover-edge", false, "with --adopt, stop the container that holds 80/443 and hand those ports to the shared Shuttle edge; the incumbent is restarted if the edge does not become healthy")
 	cmd.Flags().BoolVar(&options.unmanaged, "unmanaged", false, "with --adopt, take a host in service that no Shuttle generation ever set up; the survey otherwise refuses it as an unrelated machine")
@@ -797,6 +803,27 @@ func prepareBaselineEnvelopes(identity setupIdentity, hostFingerprint string, pr
 }
 
 func validateSetupIdentity(resolved *config.Config, options setupOptions) (setupIdentity, error) {
+	identity, err := validateSetupEndpoint(resolved, options)
+	if err != nil {
+		return setupIdentity{}, err
+	}
+	if strings.TrimSpace(options.publicKeyPath) == "" {
+		return setupIdentity{}, errors.New("--public-key is required")
+	}
+	body, err := os.ReadFile(options.publicKeyPath)
+	if err != nil {
+		return setupIdentity{}, fmt.Errorf("read --public-key: %w", err)
+	}
+	key, _, _, rest, err := gossh.ParseAuthorizedKey(bytes.TrimSpace(body))
+	if err != nil || len(bytes.TrimSpace(rest)) != 0 {
+		return setupIdentity{}, errors.New("--public-key must contain exactly one OpenSSH public key")
+	}
+	identity.operatorKey = strings.TrimSpace(string(body))
+	identity.operatorKeyFingerprint = gossh.FingerprintSHA256(key)
+	return identity, nil
+}
+
+func validateSetupEndpoint(resolved *config.Config, options setupOptions) (setupIdentity, error) {
 	target, err := parseSSHTarget(options.target)
 	if err != nil {
 		return setupIdentity{}, err
@@ -824,18 +851,7 @@ func validateSetupIdentity(resolved *config.Config, options setupOptions) (setup
 	if options.expectedHostKey == "" {
 		return setupIdentity{}, errors.New("--expected-host-key is required and must come from the provider console")
 	}
-	if strings.TrimSpace(options.publicKeyPath) == "" {
-		return setupIdentity{}, errors.New("--public-key is required")
-	}
-	body, err := os.ReadFile(options.publicKeyPath)
-	if err != nil {
-		return setupIdentity{}, fmt.Errorf("read --public-key: %w", err)
-	}
-	key, _, _, rest, err := gossh.ParseAuthorizedKey(bytes.TrimSpace(body))
-	if err != nil || len(bytes.TrimSpace(rest)) != 0 {
-		return setupIdentity{}, errors.New("--public-key must contain exactly one OpenSSH public key")
-	}
-	return setupIdentity{user: target.User, host: target.Host, port: target.Port, operatorKey: strings.TrimSpace(string(body)), operatorKeyFingerprint: gossh.FingerprintSHA256(key)}, nil
+	return setupIdentity{user: target.User, host: target.Host, port: target.Port}, nil
 }
 
 func resolveSetupOperatorAccess(cfg *config.Config, options setupOptions, deployKeyFingerprint string) (*setupOperatorAccess, error) {
@@ -2370,6 +2386,7 @@ func caddyEntrypointScript(cfg config.Caddy) string {
 		fmt.Fprintf(&b, "%s=\"$(cat /run/secrets/%s)\"\n", name, secret)
 		fmt.Fprintf(&b, "export %s\n", name)
 	}
+	b.WriteString("if [ \"${1:-}\" = validate ]; then\n    exec /usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile\nfi\n")
 	b.WriteString("exec /usr/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile\n")
 	return b.String()
 }
@@ -2448,11 +2465,14 @@ func setupCaddyStack(image string, cfg config.Caddy) string {
 	if command != "" {
 		fmt.Fprintf(&b, "    command: %s\n", command)
 	}
-	b.WriteString(`    ports:
+	if !cfg.TunnelOnly {
+		b.WriteString(`    ports:
       - {target: 80, published: 80, protocol: tcp, mode: host}
       - {target: 443, published: 443, protocol: tcp, mode: host}
       - {target: 443, published: 443, protocol: udp, mode: host}
-    configs:
+`)
+	}
+	b.WriteString(`    configs:
       - {source: shuttle_caddyfile, target: /etc/caddy/Caddyfile, mode: 0444}
 `)
 	if len(cfg.SecretEnv) > 0 {
@@ -2491,8 +2511,13 @@ func setupCaddyStack(image string, cfg config.Caddy) string {
       driver: json-file
       options: {max-size: 10m, max-file: "3"}
     healthcheck:
-      test: [CMD, caddy, validate, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
-      interval: 5s
+`)
+	if len(cfg.SecretEnv) == 0 {
+		b.WriteString("      test: [CMD, caddy, validate, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]\n")
+	} else {
+		b.WriteString("      test: [CMD, /bin/sh, /etc/caddy/shuttle-edge-entrypoint, validate]\n")
+	}
+	b.WriteString(`      interval: 5s
       timeout: 2s
       retries: 10
     deploy:
@@ -2509,6 +2534,8 @@ configs:
 	fmt.Fprintf(&b, "    name: %s\n", caddyfileConfigName(cfg.Email))
 	if len(cfg.SecretEnv) > 0 {
 		b.WriteString("  shuttle_edge_entrypoint_v1:\n    file: /tmp/shuttle-edge-entrypoint\n")
+		digest := sha256.Sum256([]byte(caddyEntrypointScript(cfg)))
+		fmt.Fprintf(&b, "    name: shuttle_edge_entrypoint_%x\n", digest[:16])
 	}
 	if len(cfg.SecretEnv) > 0 {
 		b.WriteString("secrets:\n")
@@ -2636,39 +2663,7 @@ if ! verify_before_hosts; then exit 1; fi
 	// their recorded owners from the EXIT trap. production-host's root edge runs
 	// with cap_drop ALL and cannot read 10001-owned certificates otherwise.
 	fmt.Fprintf(&b, "owner_restore_image=%s\n", shell.Escape(image))
-	b.WriteString(`owner_dir=$(mktemp -d /tmp/shuttle-caddy-owners.XXXXXX)
-umask 077
-owner_file="$owner_dir/owners"
-: > "$owner_file"
-export SHUTTLE_CADDY_OWNER_FILE="$owner_file"
-ownership_restored=0
-edge_converged=0
-restore_caddy_volume_owners() {
-  while IFS=' ' read -r volume manifest; do
-    [ -n "$volume" ] || continue
-    [ -s "$manifest" ] || return 1
-    root_owner=$(sed -n 's|^\([0-9]*:[0-9]*\) /volume$|\1|p' "$manifest")
-    case "$root_owner" in ''|*[!0-9:]*|:*|*:|*:*:*) return 1 ;; esac
-    # Files the failed edge created get the volume root's owner first, then
-    # every recorded path gets exactly the owner it had before this run.
-    # Whole lines are read so a name ending in a space stays that name, and a
-    # recorded path that no longer exists is skipped instead of aborting the
-    # loop before later certificates (review of DEV-DEPL-81, round 4).
-    docker run --rm -i --network none --user 0:0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add DAC_READ_SEARCH --security-opt no-new-privileges=true --entrypoint /bin/sh -v "$volume:/volume:nocopy" "$owner_restore_image" -ec 'chown -R "$1" /volume; while IFS= read -r line; do owner=${line%% *}; path=${line#* }; if [ -e "$path" ] || [ -L "$path" ]; then chown -h "$owner" "$path"; fi; done' restore "$root_owner" < "$manifest" || return 1
-  done < "$owner_file"
-}
-finish_caddy_owner_record() {
-  if [ "$edge_converged" -ne 1 ] && [ "$ownership_restored" -ne 1 ] && [ -s "$owner_file" ]; then
-    if restore_caddy_volume_owners; then
-      ownership_restored=1
-    else
-      echo "CRITICAL: Caddy volume ownership could not be restored; the previous edge may not read its certificates" >&2
-    fi
-  fi
-  rm -rf "$owner_dir"
-}
-trap finish_caddy_owner_record EXIT
-`)
+	b.WriteString(caddyOwnerSnapshotSource)
 	b.WriteString(caddyEdgeStagingSource)
 	fmt.Fprintf(&b, `image=%s
 if ! docker image inspect "$image" >/dev/null 2>&1; then
@@ -2878,6 +2873,40 @@ install -d -m 0700 /etc/shuttle/setup.d
 touch /etc/shuttle/setup.d/50-caddy-direct`)
 	return b.String()
 }
+
+const caddyOwnerSnapshotSource = `owner_dir=$(mktemp -d /tmp/shuttle-caddy-owners.XXXXXX)
+umask 077
+owner_file="$owner_dir/owners"
+: > "$owner_file"
+export SHUTTLE_CADDY_OWNER_FILE="$owner_file"
+ownership_restored=0
+edge_converged=0
+restore_caddy_volume_owners() {
+  while IFS=' ' read -r volume manifest; do
+    [ -n "$volume" ] || continue
+    [ -s "$manifest" ] || return 1
+    root_owner=$(sed -n 's|^\([0-9]*:[0-9]*\) /volume$|\1|p' "$manifest")
+    case "$root_owner" in ''|*[!0-9:]*|:*|*:|*:*:*) return 1 ;; esac
+    # Files the failed edge created get the volume root's owner first, then
+    # every recorded path gets exactly the owner it had before this run.
+    # Whole lines are read so a name ending in a space stays that name, and a
+    # recorded path that no longer exists is skipped instead of aborting the
+    # loop before later certificates (review of DEV-DEPL-81, round 4).
+    docker run --rm -i --network none --user 0:0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add DAC_READ_SEARCH --security-opt no-new-privileges=true --entrypoint /bin/sh -v "$volume:/volume:nocopy" "$owner_restore_image" -ec 'chown -R "$1" /volume; while IFS= read -r line; do owner=${line%% *}; path=${line#* }; if [ -e "$path" ] || [ -L "$path" ]; then chown -h "$owner" "$path"; fi; done' restore "$root_owner" < "$manifest" || return 1
+  done < "$owner_file"
+}
+finish_caddy_owner_record() {
+  if [ "$edge_converged" -ne 1 ] && [ "$ownership_restored" -ne 1 ] && [ -s "$owner_file" ]; then
+    if restore_caddy_volume_owners; then
+      ownership_restored=1
+    else
+      echo "CRITICAL: Caddy volume ownership could not be restored; the previous edge may not read its certificates" >&2
+    fi
+  fi
+  rm -rf "$owner_dir"
+}
+trap finish_caddy_owner_record EXIT
+`
 
 // setupCaddyCutoverCommand is 50-caddy-direct for a host whose 80/443 are
 // already answering.
