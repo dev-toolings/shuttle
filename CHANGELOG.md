@@ -9,6 +9,11 @@
 
 ## Branch previews on a single development host
 
+- Name preview hosts `<branch>-<key>-preview.<domain>` and
+  `api-<branch>-<key>-preview.<domain>`, one label below the policy domain,
+  so a single-level wildcard certificate such as Cloudflare's free edge
+  certificate covers them behind a tunnel.
+
 - Run each preview's Redis, RabbitMQ and Meilisearch as tasks of its own
   stack, on its private overlay, with images pinned by digest and a fixed
   budget per service. The database stays on the host's native PostgreSQL.

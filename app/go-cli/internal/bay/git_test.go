@@ -93,6 +93,12 @@ func TestBayNamesAndRefSyntax(t *testing.T) {
 			t.Fatalf("%s: %#v %v", b, n, e)
 		}
 		seen[n.Stack] = true
+		// A single-level wildcard certificate must cover both preview hosts.
+		for _, host := range []string{n.Host, n.APIHost} {
+			if label, rest, _ := strings.Cut(host, "."); rest != "example.test" || !strings.HasSuffix(label, "-preview") {
+				t.Fatalf("%s: host %s is not one label below the domain", b, host)
+			}
+		}
 	}
 	for _, b := range []string{"foo..bar", "HEAD", "-b", "foo/.bar", "main@{1}", "a:b", "x.lock", "feat//a", "a\nb"} {
 		if ValidBranch(b) {

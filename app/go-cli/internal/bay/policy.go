@@ -333,7 +333,9 @@ func Names(project, repo, branch, domain string) (Identity, error) {
 	}
 	slug := stem + "-" + key[:12]
 	stack := project + "-p-" + slug
-	host := slug + ".preview." + domain
+	// One label below the domain: a single-level wildcard certificate, such
+	// as the free Cloudflare edge certificate, covers every preview host.
+	host := slug + "-preview." + domain
 	if len("api-"+host) > 253 {
 		return Identity{}, errors.New("bay hostname exceeds DNS limits")
 	}

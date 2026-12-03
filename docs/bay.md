@@ -311,11 +311,12 @@ digest and its preview-owned mounts.
 ## HTTPS
 
 In tunnel mode configure a persistent operator-owned cloudflared connector on
-the Caddy overlay. Route `*.preview.example.net` to
-`http://shuttle-edge_caddy:8180`, preserving Host, with a final deny rule.
-Provision the proxied wildcard CNAME to the tunnel and a Cloudflare edge
-certificate covering that exact wildcard. A certificate for `*.example.net`
-alone does not cover this depth. Restrict access at the edge as required and
+the Caddy overlay. Preview hosts sit one label below the policy domain
+(`<branch>-<key>-preview.example.net` and `api-<branch>-<key>-preview.example.net`),
+so the free Cloudflare edge certificate for `*.example.net` covers them. Route
+`*.example.net` to `http://shuttle-edge_caddy:8180`, preserving Host, with a
+final deny rule, and provision the proxied wildcard CNAME to the tunnel.
+Records that already exist under the domain keep precedence over the wildcard. Restrict access at the edge as required and
 authorize the external probe and builder for preview access. On a dedicated
 private development host set `caddy.tunnel_only: true` in Shuttle's setup
 configuration to omit host port publications. Use the existing private

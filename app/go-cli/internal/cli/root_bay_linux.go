@@ -166,7 +166,7 @@ func (h bayHost) read(file string) (*bayRecord, error) {
 		return nil, e
 	}
 	id, e := bay.Names(h.project, r.IdentityRepo, r.Branch, h.policy.Domain)
-	if e != nil || r.Version != 1 || r.Project != h.project || !bay.ValidBranch(r.Branch) || r.Identity.Key != id.Key || r.Identity.Stack != id.Stack || r.Identity.Database != id.Database || r.Identity.Slug != id.Slug || !strings.HasPrefix(r.Identity.Host, id.Slug+".preview.") || r.Identity.APIHost != "api-"+r.Identity.Host || file != h.recordPath(id.Key) || r.Owner != h.owner {
+	if e != nil || r.Version != 1 || r.Project != h.project || !bay.ValidBranch(r.Branch) || r.Identity.Key != id.Key || r.Identity.Stack != id.Stack || r.Identity.Database != id.Database || r.Identity.Slug != id.Slug || !strings.HasPrefix(r.Identity.Host, id.Slug+"-preview.") || r.Identity.APIHost != "api-"+r.Identity.Host || file != h.recordPath(id.Key) || r.Owner != h.owner {
 		return nil, errors.New("Bay ledger identity or owner mismatch")
 	}
 	return &r, nil
