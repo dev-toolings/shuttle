@@ -51,6 +51,9 @@ func TestBayInfrastructureServicesStayOnThePrivateOverlay(t *testing.T) {
 	if err = yaml.Unmarshal(b, &stack); err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(strings.ReplaceAll(string(b), "$$", ""), "$") {
+		t.Fatal("stack carries a `$` that docker stack deploy would interpolate")
+	}
 	for _, kind := range r.InfraServices {
 		svc := stack.Services[kind]
 		if svc["image"] != data(kind) || fmt.Sprint(svc["networks"]) != "[private]" || !strings.Contains(fmt.Sprint(svc["secrets"]), "cfg-"+kind) || svc["healthcheck"] == nil {

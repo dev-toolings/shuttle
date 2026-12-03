@@ -91,13 +91,14 @@ func bayInfraConfig(kind string, credential []byte) (string, []byte) {
 	case "redis":
 		return "redis.conf", fmt.Appendf(nil, "bind 0.0.0.0\nport 6379\nprotected-mode yes\nrequirepass %s\nmaxmemory 48mb\nmaxmemory-policy noeviction\nsave \"\"\nappendonly no\ndir /tmp\n", pw)
 	case "rabbitmq":
-		return "rabbitmq.conf", fmt.Appendf(nil, "default_user = bay\ndefault_pass = %s\ndefault_vhost = preview\nvm_memory_high_watermark.absolute = 200MiB\ndisk_free_limit.absolute = 64MiB\nlog.console = true\nlog.file = false\n", pw)
+		return "rabbitmq.conf", fmt.Appendf(nil, "default_user = bay\ndefault_pass = %s\ndefault_vhost = preview\nvm_memory_high_watermark.absolute = 200MiB\ndisk_free_limit.absolute = 16MiB\nlog.console = true\nlog.file = false\n", pw)
 	default:
 		return "meilisearch.toml", fmt.Appendf(nil, "env = \"production\"\nmaster_key = \"%s\"\nhttp_addr = \"0.0.0.0:7700\"\ndb_path = \"/meili_data/data.ms\"\ndump_dir = \"/meili_data/dumps\"\nsnapshot_dir = \"/meili_data/snapshots\"\nno_analytics = true\nmax_indexing_memory = \"256 MiB\"\nmax_indexing_threads = 1\n", pw)
 	}
 }
 
-// bayInfraService renders one data service task. It never joins the edge
+// bayInfraService renders one data service task. Compose interpolates `$`
+// in the stack file, so a literal shell `$` is written `$$`. It never joins the edge
 // network and its configuration arrives only through its secret.
 func bayInfraService(kind, image, instance, secret string, labels map[string]string) (map[string]any, map[string]any) {
 	s := bayService(image, bay.InfraCPU[kind], bay.InfraMemory[kind], instance)
@@ -110,12 +111,12 @@ func bayInfraService(kind, image, instance, secret string, labels map[string]str
 		s["user"] = bayInfraUser
 		s["command"] = []string{"redis-server", "/run/secrets/" + target}
 		s["volumes"] = []any{tmp}
-		s["healthcheck"] = bayInfraHealth("CMD-SHELL", `redis-cli --no-auth-warning -a "$(sed -n 's/^requirepass //p' /run/secrets/redis.conf)" ping | grep -qx PONG`)
+		s["healthcheck"] = bayInfraHealth("CMD-SHELL", `redis-cli --no-auth-warning -a "$$(sed -n 's/^requirepass //p' /run/secrets/redis.conf)" ping | grep -qx PONG`)
 	case "rabbitmq":
 		s["user"] = bayInfraUser
 		s["environment"] = map[string]string{"RABBITMQ_CONFIG_FILE": "/run/secrets/" + target}
-		s["volumes"] = []any{tmp, map[string]any{"type": "tmpfs", "target": "/var/lib/rabbitmq", "tmpfs": map[string]any{"size": 64 << 20}}}
-		s["healthcheck"] = bayInfraHealth("CMD", "rabbitmq-diagnostics", "-q", "ping")
+		s["volumes"] = []any{tmp, map[string]any{"type": "tmpfs", "target": "/var/lib/rabbitmq", "tmpfs": map[string]any{"size": 128 << 20}}}
+		s["healthcheck"] = bayInfraHealth("CMD", "rabbitmq-diagnostics", "-q", "check_local_alarms")
 	default:
 		s["environment"] = map[string]string{"MEILI_CONFIG_FILE_PATH": "/run/secrets/" + target}
 		volumes[kind+"_data"] = map[string]any{"driver": "local", "labels": labels}
