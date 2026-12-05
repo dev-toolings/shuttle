@@ -1883,9 +1883,85 @@ fi
 	body := preamble + head + `gateway=$(docker network inspect docker_gwbridge --format '{{(index .IPAM.Config 0).Gateway}}')
 subnet=$(docker network inspect docker_gwbridge --format '{{(index .IPAM.Config 0).Subnet}}')
 test -n "$gateway" && test -n "$subnet"
+# Keep existing rule precedence. An earlier TCP rule can bypass Shuttle's
+# private SCRAM rules, so refuse any rule whose safety cannot be established.
+# Python 3 is already installed by the base stage's firewall packages.
+python3 - "$hba" "$subnet" <<'SHUTTLE_HBA'
+import ipaddress
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+path = Path(sys.argv[1])
+if path.is_symlink() or not path.is_file():
+    sys.exit(f"{path}: expected a regular pg_hba.conf; refusing PostgreSQL setup")
+subnet = ipaddress.ip_network(sys.argv[2])
+private_networks = (ipaddress.ip_network("127.0.0.1/32"), ipaddress.ip_network("::1/128"), subnet)
+begin = b"# BEGIN SHUTTLE MANAGED POSTGRESQL ACCESS"
+end = b"# END SHUTTLE MANAGED POSTGRESQL ACCESS"
+original = path.read_bytes()
+unmanaged = []
+seen_block = in_block = False
+for number, raw in enumerate(original.splitlines(keepends=True), 1):
+    line = raw.rstrip(b"\r\n")
+    location = f"{path}:{number}"
+    if line == begin:
+        if seen_block:
+            sys.exit(f"{location}: duplicate Shuttle managed HBA block; refusing PostgreSQL setup")
+        seen_block = in_block = True
+        continue
+    if line == end:
+        if not in_block:
+            sys.exit(f"{location}: unexpected end of Shuttle managed HBA block; refusing PostgreSQL setup")
+        in_block = False
+        continue
+    if in_block:
+        continue
+    unmanaged.append(raw)
+    rule = line.partition(b"#")[0]
+    fields = rule.split()
+    if line.endswith(b"\\") or raw.endswith(b"\r"):
+        sys.exit(f"{location}: cannot verify a continued or CR-terminated HBA line; refusing PostgreSQL setup")
+    if not fields or fields[0] == b"local":
+        continue
+    if (fields[0] not in (b"host", b"hostssl", b"hostnossl", b"hostgssenc", b"hostnogssenc")
+            or len(fields) < 5 or b'"' in rule
+            or any(field.startswith(b",") or field.endswith(b",") for field in fields[1:4])):
+        sys.exit(f"{location}: cannot verify the existing HBA rule; refusing PostgreSQL setup")
+    if fields[4] == b"reject":
+        continue
+    if fields[4] != b"scram-sha-256":
+        sys.exit(f"{location}: Shuttle requires scram-sha-256 for existing TCP HBA rules; refusing PostgreSQL setup")
+    if b"/" not in fields[3]:
+        sys.exit(f"{location}: cannot verify the HBA address as a CIDR network; refusing PostgreSQL setup")
+    try:
+        network = ipaddress.ip_network(fields[3].decode("ascii"), strict=False)
+    except ValueError:
+        sys.exit(f"{location}: cannot verify the HBA address as a CIDR network; refusing PostgreSQL setup")
+    if not any(network.version == private.version and network.subnet_of(private) for private in private_networks):
+        sys.exit(f"{location}: HBA address is outside Shuttle's private networks; refusing PostgreSQL setup")
+if in_block:
+    sys.exit(f"{path}: unterminated Shuttle managed HBA block; refusing PostgreSQL setup")
+
+unmanaged = b"".join(unmanaged)
+if unmanaged and not unmanaged.endswith(b"\n"):
+    unmanaged += b"\n"
+block = b"\n".join((begin, b"local all postgres peer", b"host all all 127.0.0.1/32 scram-sha-256",
+                   f"host all all {subnet} scram-sha-256".encode("ascii"), end, b""))
+updated = unmanaged + block
+if updated != original:
+    info = path.stat()
+    with tempfile.TemporaryDirectory(prefix=".shuttle-hba-", dir=path.parent) as temp:
+        candidate = Path(temp) / path.name
+        candidate.write_bytes(updated)
+        os.chown(candidate, info.st_uid, info.st_gid)
+        candidate.chmod(stat.S_IMODE(info.st_mode))
+        candidate.replace(path)
+SHUTTLE_HBA
 sed -i "s/^#\?password_encryption.*/password_encryption = 'scram-sha-256'/" "$conf"
 sed -i "s/^#\?listen_addresses.*/listen_addresses = '127.0.0.1,$gateway'/" "$conf"
-printf '%s\n' 'local all postgres peer' 'host all all 127.0.0.1/32 scram-sha-256' "host all all $subnet scram-sha-256" >"$hba"
 systemctl enable --now postgresql
 systemctl restart postgresql
 ss -lnt | grep -F '127.0.0.1:5432' >/dev/null
