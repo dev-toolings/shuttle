@@ -657,6 +657,20 @@ The body is never nil unless JSON encoding itself failed. Schema
 that body on stdout through `emitRootHelperResult` and keeps the nonzero exit.
 The client decoder stays strict.
 
+## Recover a daily native PostgreSQL dump
+
+For `*.sql.gz.age` archives from `/var/backups/shuttle-postgres`, retrieve the
+matching private age identity from off-host storage. Decrypt the archive and
+run `gzip -t` on the full decrypted stream before importing any SQL. Restore
+with `psql` and `ON_ERROR_STOP=1` into a fresh, isolated native cluster on the
+source major, using a distinct socket, port, and bootstrap superuser. Follow
+the [daily backup commands](backups.md#daily-native-postgresql-backups).
+
+The timer covers the whole PostgreSQL cluster. During a recovery drill, keep
+production resources isolated and confirm the restored databases and roles before
+considering a cutover. The operation journal's recovery commands do not import
+these dumps.
+
 ## Tests and host isolation
 
 Go tests inject a per-call runtime (reader, filesystem, docker, clock,

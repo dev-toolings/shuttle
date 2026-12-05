@@ -19,6 +19,7 @@ import (
 
 type infraProject struct {
 	configPath string
+	configEnv  string
 	root       string
 	cfg        *config.Config
 }
@@ -103,6 +104,9 @@ func newInfraRecreateCommand(flags *configFlags) *cobra.Command {
 			setup, err := prepareInfraRecreate(project)
 			if err != nil {
 				return err
+			}
+			if err := requirePostgresBackupRecipient(project.cfg); err != nil {
+				return fmt.Errorf("infra recreate refused before destroying the guest: %w", err)
 			}
 
 			fmt.Fprintf(cmd.OutOrStdout(), "Recreating only %s (PVE %s %d).\n", infra.TerraformResource, infra.GuestType, infra.GuestID)
@@ -208,7 +212,7 @@ func prepareInfraSetup(project infraProject) (setupOptions, error) {
 	if err != nil || len(bytes.TrimSpace(rest)) != 0 {
 		return setupOptions{}, errors.New("infrastructure.public_key must contain exactly one OpenSSH public key")
 	}
-	options := setupOptions{config: configFlags{path: project.configPath}, target: fmt.Sprintf("root@%s:%d", host, group.Port), publicKeyPath: publicKey, yes: true}
+	options := setupOptions{config: configFlags{path: project.configPath, env: project.configEnv}, target: fmt.Sprintf("root@%s:%d", host, group.Port), publicKeyPath: publicKey, yes: true}
 	options.operator, err = resolveSetupOperatorAccess(project.cfg, options, gossh.FingerprintSHA256(key))
 	if err != nil {
 		return setupOptions{}, err
@@ -264,7 +268,7 @@ func loadInfraProject(flags configFlags) (infraProject, error) {
 	if cfg.Infrastructure.Driver == "" {
 		return infraProject{}, errors.New("config.json does not declare infrastructure")
 	}
-	return infraProject{configPath: abs, root: filepath.Dir(abs), cfg: cfg}, nil
+	return infraProject{configPath: abs, configEnv: flags.env, root: filepath.Dir(abs), cfg: cfg}, nil
 }
 
 func runPVECLI(cmd *cobra.Command, project infraProject, env []string, args ...string) error {

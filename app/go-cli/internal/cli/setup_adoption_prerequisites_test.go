@@ -133,6 +133,9 @@ func TestAdoptionBackupOwnershipSurveyRefusesForeignFiles(t *testing.T) {
 	program := "set -eu\napp=demo\ncluster=18-main\nhave_postgres() { return 0; }\n" + replacements.Replace(adoptionOwnedFilesSurvey())
 	paths := []struct{ name, path, known string }{
 		{"backup-script", dir + "/backup", postgresBackupScript},
+		{"backup-script", dir + "/backup", plaintextPostgresBackupScript},
+		{"backup-script", dir + "/backup", previousPostgresBackupScript},
+		{"backup-script", dir + "/backup", legacyPostgresBackupScript},
 		{"backup-service", dir + "/backup.service", strings.ReplaceAll(adoptionBackupService, "/usr/local/sbin/shuttle-postgres-backup", dir+"/backup")},
 		{"backup-timer", dir + "/backup.timer", adoptionBackupTimer},
 		{"boot-dropin", dir + "/boot.conf", adoptionBootDropin},

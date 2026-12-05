@@ -251,6 +251,9 @@ func runSetup(cmd *cobra.Command, options setupOptions) error {
 	if err := refuseRetainedFirstContactLockOut(identity, options); err != nil {
 		return err
 	}
+	if err := requirePostgresBackupRecipient(cfg); err != nil {
+		return err
+	}
 	if options.adopt {
 		if !options.dryRun && options.yes {
 			adoptClient, err := shuttlessh.NewClientExactWithFingerprint(identity.host, identity.user, identity.port, options.expectedHostKey)
@@ -1094,7 +1097,7 @@ func setupPlanWithOperator(identity setupIdentity, databaseVersion int, operator
   2. initialize one-node Swarm and a loopback persistent registry
   3. create deploy with the attested key and no sudo/docker membership
   4. create %s with its distinct key (%s) and explicit NOPASSWD root access
-  5. install the Ed25519-verified typed root helper
+  5. install the Ed25519-verified typed root helper and activate encrypted PostgreSQL backups
   6. complete one required package reboot and verify the attested host returns
   7. prove every retained SSH path, then disable root/password/keyboard-interactive SSH
   8. retain checkpoints for safe idempotent resume
@@ -1171,7 +1174,7 @@ func setupStages(cfg *config.Config, sshPort int, mode setupMode) []setupStage {
 		{"base", setupBaseCommandWithPolicies(mode, cfg.Setup.SwapMode, cfg.Setup.AppArmorMode)},
 		{"docker", setupDockerCommand(mode, cfg.ResolvedInfrastructure["registry"])},
 		{"postgres", setupPostgresCommandWithBackupRetention(resolvedSetupDatabaseVersion(cfg), cfg.App, cfg.Retention.Backups)},
-		{"runtime", setupRuntimeCommand(sshPort, cfg.AllowedPublicTCPPorts(), mode)},
+		{"runtime", setupRuntimeCommand(sshPort, cfg.AllowedPublicTCPPorts(), mode) + setupPostgresBackupActivation(cfg.Database.Backup.Recipient)},
 	}
 	if cfg.Setup.OperatorUser != "" {
 		stages = append(stages, setupStage{"operator", setupOperatorCommand(cfg.Setup.OperatorUser)})
@@ -1649,6 +1652,14 @@ func resolvedSetupDatabaseVersion(cfg *config.Config) int {
 	return cfg.Database.Version
 }
 
+// Swarm setup configures native PostgreSQL even without database.version.
+func requirePostgresBackupRecipient(cfg *config.Config) error {
+	if cfg.Database.Backup.Recipient == "" {
+		return errors.New("database.backup.recipient is required in config.json (set an age X25519 public recipient)")
+	}
+	return nil
+}
+
 // setupPostgresCommand generates the 30-postgres checkpoint for one PostgreSQL
 // major.
 //
@@ -1684,6 +1695,31 @@ dir=/var/backups/shuttle-postgres
 retention_dir=/etc/shuttle/postgres-backup.d
 exec 9>"$dir/.backup.lock"
 flock -n 9
+if ! IFS= read -r recipient </etc/shuttle/postgres-backup.recipient || [[ -z "$recipient" ]]; then
+  echo 'PostgreSQL backup requires database.backup.recipient; run shuttle setup with the public age recipient' >&2
+  exit 1
+fi
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+tmp=$(mktemp "$dir/.backup-$stamp.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+runuser -u postgres -- pg_dumpall | gzip -9 | /usr/local/libexec/shuttle-root postgres-backup-encrypt "$recipient" >"$tmp"
+sync "$tmp"
+mv -- "$tmp" "$dir/$stamp-${tmp##*.}.sql.gz.age"
+sync "$dir"
+# Remove legacy plaintext only once a verified encrypted archive is durable.
+find "$dir" -maxdepth 1 -type f -name '*.sql.gz' -delete
+` + postgresBackupRetentionScript + `find "$dir" -maxdepth 1 -type f -name '*.sql.gz.age' -printf '%T@ %p\n' | sort -rn | sed -n "$((keep + 1)),\$p" | cut -d' ' -f2- | xargs -r rm --
+`
+
+const plaintextPostgresBackupScript = `#!/bin/bash
+set -euo pipefail
+umask 077
+dir=/var/backups/shuttle-postgres
+retention_dir=/etc/shuttle/postgres-backup.d
+exec 9>"$dir/.backup.lock"
+flock -n 9
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 tmp=$(mktemp "$dir/.backup-$stamp.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
@@ -1694,7 +1730,10 @@ gzip -t "$tmp"
 # The random suffix prevents a second backup in the same second from replacing
 # an already valid archive. Both names live on the same filesystem.
 mv -- "$tmp" "$dir/$stamp-${tmp##*.}.sql.gz"
-# The timer is shared by every app on this host, so honor the most generous
+` + postgresBackupRetentionScript + `find "$dir" -maxdepth 1 -type f -name '*.sql.gz' -printf '%T@ %p\n' | sort -rn | sed -n "$((keep + 1)),\$p" | cut -d' ' -f2- | xargs -r rm --
+`
+
+const postgresBackupRetentionScript = `# The timer is shared by every app on this host, so honor the most generous
 # declared count. Old hosts and configs without a valid file keep the historic
 # seven-archive default; malformed files are reported and ignored.
 shopt -s nullglob
@@ -1718,11 +1757,9 @@ keep=$max_keep
 if (( keep == 0 )); then
   keep=7
 fi
-find "$dir" -maxdepth 1 -type f -name '*.sql.gz' -printf '%T@ %p\n' | sort -rn | sed -n "$((keep + 1)),\$p" | cut -d' ' -f2- | xargs -r rm --
 `
 
-// This is the immediately previous shipped policy. It is safe to replace
-// because it differs only by lacking per-app retention; local edits are not.
+// This shipped policy lacks per-app retention.
 const previousPostgresBackupScript = `#!/bin/bash
 set -euo pipefail
 umask 077
@@ -1784,16 +1821,15 @@ trap 'exit 130' INT
 trap 'exit 143' HUP TERM
 cat >"$work/current" <<'SHUTTLE_BACKUP_CURRENT'
 ` + postgresBackupScript + `SHUTTLE_BACKUP_CURRENT
+cat >"$work/plaintext" <<'SHUTTLE_BACKUP_PLAINTEXT'
+` + plaintextPostgresBackupScript + `SHUTTLE_BACKUP_PLAINTEXT
 cat >"$work/previous" <<'SHUTTLE_BACKUP_PREVIOUS'
 ` + previousPostgresBackupScript + `SHUTTLE_BACKUP_PREVIOUS
 cat >"$work/legacy" <<'SHUTTLE_BACKUP_LEGACY'
 ` + legacyPostgresBackupScript + `SHUTTLE_BACKUP_LEGACY
 if cmp -s "$policy" "$work/current"; then
   :
-elif cmp -s "$policy" "$work/previous"; then
-  chmod 0700 "$work/current"
-  mv -f -- "$work/current" "$policy"
-elif cmp -s "$policy" "$work/legacy"; then
+elif cmp -s "$policy" "$work/plaintext" || cmp -s "$policy" "$work/previous" || cmp -s "$policy" "$work/legacy"; then
   chmod 0700 "$work/current"
   mv -f -- "$work/current" "$policy"
 else
@@ -1802,6 +1838,21 @@ else
 fi
 ` + postgresBackupRetentionConfig(app, backups) + `
 )
+`
+}
+
+// Activate the timer only after setup has installed the root helper. The
+// first run also converts the on-disk retention set on checkpointed hosts.
+func setupPostgresBackupActivation(recipient string) string {
+	return `(
+set -eu
+umask 077
+tmp=$(mktemp /etc/shuttle/.postgres-backup-recipient.XXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+printf '%s\n' ` + shell.Escape(recipient) + ` >"$tmp"
+mv -fT -- "$tmp" /etc/shuttle/postgres-backup.recipient
+)
+` + checkpoint("42-postgres-backup-encrypted", "systemctl start shuttle-postgres-backup.service\n") + `systemctl enable --now shuttle-postgres-backup.timer
 `
 }
 
@@ -1998,8 +2049,6 @@ chmod 0700 /usr/local/sbin/shuttle-postgres-backup
 printf '%s\n' '[Unit]' 'Description=Shuttle local PostgreSQL backup' '[Service]' 'Type=oneshot' 'ExecStart=/usr/local/sbin/shuttle-postgres-backup' >/etc/systemd/system/shuttle-postgres-backup.service
 printf '%s\n' '[Unit]' 'Description=Daily Shuttle PostgreSQL backup' '[Timer]' 'OnCalendar=daily' 'Persistent=true' 'RandomizedDelaySec=10m' '[Install]' 'WantedBy=timers.target' >/etc/systemd/system/shuttle-postgres-backup.timer
 systemctl daemon-reload
-systemctl enable --now shuttle-postgres-backup.timer
-/usr/local/sbin/shuttle-postgres-backup
 `
 	// The backup policy and its retention run on every setup, not behind a
 	// checkpoint: hosts already marked 31-postgres-backup would otherwise never

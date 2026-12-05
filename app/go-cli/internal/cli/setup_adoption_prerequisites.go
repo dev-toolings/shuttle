@@ -66,7 +66,7 @@ retention_owned() {
 backup_owned() {
   path=/usr/local/sbin/shuttle-postgres-backup
   [ ! -L "$path" ] || return 1
-  [ ! -e "$path" ] || printf '%s' ` + shell.Escape(postgresBackupScript) + ` | cmp -s "$path" - || printf '%s' ` + shell.Escape(previousPostgresBackupScript) + ` | cmp -s "$path" - || printf '%s' ` + shell.Escape(legacyPostgresBackupScript) + ` | cmp -s "$path" -
+  [ ! -e "$path" ] || printf '%s' ` + shell.Escape(postgresBackupScript) + ` | cmp -s "$path" - || printf '%s' ` + shell.Escape(plaintextPostgresBackupScript) + ` | cmp -s "$path" - || printf '%s' ` + shell.Escape(previousPostgresBackupScript) + ` | cmp -s "$path" - || printf '%s' ` + shell.Escape(legacyPostgresBackupScript) + ` | cmp -s "$path" -
 }
 backup_service_owned() { owned_file /etc/systemd/system/shuttle-postgres-backup.service ` + shell.Escape(adoptionBackupService) + `; }
 backup_timer_owned() { owned_file /etc/systemd/system/shuttle-postgres-backup.timer ` + shell.Escape(adoptionBackupTimer) + `; }
@@ -239,8 +239,18 @@ if [ "$attempt" -ge 24 ]; then echo 'loopback registry is not healthy' >&2; dock
 			guard := "set -eu\ncluster=" + shell.Escape(survey.PostgresCluster) + "\n" + adoptionOwnedFilesGuard()
 			retentionPath := shell.Escape("/etc/shuttle/postgres-backup.d/" + cfg.App + ".conf")
 			retentionGuard := fmt.Sprintf("retention_owned %s || { echo 'foreign PostgreSQL retention configuration' >&2; exit 1; }\n", retentionPath)
-			script := guard + "backup_owned || { echo 'foreign PostgreSQL backup script' >&2; exit 1; }\n" + retentionGuard + "install -d -o root -g root -m 0700 /var/backups/shuttle-postgres\nprintf '%s' " + shell.Escape(postgresBackupScript) + " >/usr/local/sbin/shuttle-postgres-backup\nchmod 0700 /usr/local/sbin/shuttle-postgres-backup\n" + retentionGuard + adoptionPostgresRetentionConfig(cfg.App, cfg.Retention.Backups)
-			timer := guard + "backup_service_owned && backup_timer_owned || { echo 'foreign PostgreSQL backup service or timer' >&2; exit 1; }\nprintf '%s' " + shell.Escape(adoptionBackupService) + " >/etc/systemd/system/shuttle-postgres-backup.service\nprintf '%s' " + shell.Escape(adoptionBackupTimer) + " >/etc/systemd/system/shuttle-postgres-backup.timer\nsystemctl daemon-reload\nsystemctl enable --now shuttle-postgres-backup.timer\n"
+			script := guard + "backup_owned || { echo 'foreign PostgreSQL backup script' >&2; exit 1; }\n" + retentionGuard + `install -d -o root -g root -m 0700 /var/backups/shuttle-postgres
+(
+policy=/usr/local/sbin/shuttle-postgres-backup
+tmp=$(mktemp "$policy.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+printf '%s' ` + shell.Escape(postgresBackupScript) + ` >"$tmp"
+chmod 0700 "$tmp"
+backup_owned || { echo 'foreign PostgreSQL backup script' >&2; exit 1; }
+mv -fT -- "$tmp" "$policy"
+)
+` + retentionGuard + adoptionPostgresRetentionConfig(cfg.App, cfg.Retention.Backups)
+			timer := guard + "backup_service_owned && backup_timer_owned || { echo 'foreign PostgreSQL backup service or timer' >&2; exit 1; }\nprintf '%s' " + shell.Escape(adoptionBackupService) + " >/etc/systemd/system/shuttle-postgres-backup.service\nprintf '%s' " + shell.Escape(adoptionBackupTimer) + " >/etc/systemd/system/shuttle-postgres-backup.timer\nsystemctl daemon-reload\nsystemctl enable shuttle-postgres-backup.timer\n"
 			boot := guard + "boot_dropin_owned || { echo 'foreign PostgreSQL boot-order drop-in' >&2; exit 1; }\ninstall -d -m 0755 \"/etc/systemd/system/postgresql@$cluster.service.d\"\nprintf '%s' " + shell.Escape(adoptionBootDropin) + " >\"/etc/systemd/system/postgresql@$cluster.service.d/10-shuttle-after-docker.conf\"\nsystemctl daemon-reload\nsystemctl show \"postgresql@$cluster.service\" -p After --value | tr ' ' '\\n' | grep -Fx docker.service >/dev/null || { echo 'PostgreSQL boot order does not include docker.service' >&2; exit 1; }\n"
 			stages = append(stages, setupStage{"31-postgres-backup-script", script}, setupStage{"31-postgres-backup-timer", timer}, setupStage{"32-postgres-boot-order", boot})
 		case stage.name == "postgres":

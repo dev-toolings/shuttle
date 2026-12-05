@@ -39,7 +39,7 @@ with previous releases.
   },
   "database": {
     "version": 18,
-    "backup": {"mode": "local", "retention": 7},
+    "backup": {"mode": "local", "retention": 7, "recipient": "age1..."},
     "roles": [{"name": "demo"}],
     "databases": [{"name": "demo", "owner": "demo"}]
   },
@@ -461,11 +461,27 @@ Use empty arrays or omit `roles` or `databases` when there are no objects of
 that kind to record. Do not add an object merely because its name matches the
 application. A recorded derived role still has its password re-synchronised on
 every deploy. On an adopted host whose PostgreSQL you manage yourself, that
-would reset a live credential, so leave the `database` block out entirely.
+would reset a live credential, so leave `database.version`, `database.roles`,
+and `database.databases` unset.
 `setup` still converges the cluster: with no declared version it adopts the
 single supported cluster it finds under `/etc/postgresql`, installs 18 (the
 default) if it finds none, and refuses to guess if it finds several, asking you to name one
 with `database.version`.
+
+### `database.backup.recipient`
+
+Every Swarm setup that configures native PostgreSQL, including adoption,
+requires an age X25519 public recipient for the host's backup timer. Supply
+the `age1...` value printed by `shuttle backup keygen`, and keep the private
+identity outside the host and Git. `shuttle infra recreate` checks for the
+recipient before destroying the declared guest. If Shuttle should leave
+application roles and passwords under your control, omit `database.version`
+and declare only `database.backup.recipient`.
+
+The timer is shared by the host. The last setup sets the recipient for future
+`*.sql.gz.age` archives, so use the same recipient in each app's configuration.
+Keep the previous identities for as long as their encrypted archives are
+retained. See [Backups](backups.md#daily-native-postgresql-backups) for recovery.
 
 ### Registry cache
 

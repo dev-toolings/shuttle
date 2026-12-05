@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"filippo.io/age"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/output"
@@ -176,11 +178,36 @@ type rootHelperEnvelope struct {
 }
 
 // NewRootHelperCommand is selected only when the executable is installed as
-// shuttle-root. The helper has one stdin-only entrypoint and no shell/path
-// flags, so sudo cannot be used to broaden the signed operation.
+// shuttle-root. Sudo authorizes only the signed apply entrypoint.
 func NewRootHelperCommand() *cobra.Command {
 	root := &cobra.Command{Use: "shuttle-root", Short: "Apply signed Shuttle root operations", SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
+	root.AddCommand(&cobra.Command{
+		Use:    "postgres-backup-encrypt recipient",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			recipient, err := age.ParseX25519Recipient(args[0])
+			if err != nil {
+				return errors.New("database.backup.recipient must be an age X25519 public recipient (age1...)")
+			}
+			encrypted, err := age.Encrypt(cmd.OutOrStdout(), recipient)
+			if err != nil {
+				return fmt.Errorf("encrypt PostgreSQL backup: %w", err)
+			}
+			// Check the compressed stream and its checksum while forwarding its
+			// bytes to age. Only finish the ciphertext after a valid gzip EOF.
+			compressed, err := gzip.NewReader(io.TeeReader(cmd.InOrStdin(), encrypted))
+			if err != nil {
+				return fmt.Errorf("read PostgreSQL backup gzip stream: %w", err)
+			}
+			defer compressed.Close()
+			if _, err := io.Copy(io.Discard, compressed); err != nil {
+				return fmt.Errorf("verify PostgreSQL backup gzip stream: %w", err)
+			}
+			return encrypted.Close()
+		},
+	})
 	root.AddCommand(&cobra.Command{Use: "apply [monitor-run app]", Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
 			return nil

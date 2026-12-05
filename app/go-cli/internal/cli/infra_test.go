@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,8 +64,8 @@ func TestInventoryContainsGuestRejectsMalformedJSON(t *testing.T) {
 	}
 }
 
-func TestRecreateValidatesAdministratorBeforeDestruction(t *testing.T) {
-	project := infraProject{cfg: adoptionApplyConfig(t)}
+func TestRecreateValidatesSetupBeforeDestruction(t *testing.T) {
+	project := infraProject{cfg: adoptionApplyConfig(t), configEnv: "production"}
 	project.cfg.Infrastructure.PublicKey = writeOperatorPublicKey(t)
 	if _, err := prepareInfraSetup(project); err == nil || !strings.Contains(err.Error(), "before destroying the guest") {
 		t.Fatalf("recreate accepted a setup without administrator: %v", err)
@@ -79,8 +80,38 @@ func TestRecreateValidatesAdministratorBeforeDestruction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if options.operator == nil || options.operator.user != "ops" || options.target != "root@203.0.113.7:22" || options.expectedHostKey != "" {
+	if options.operator == nil || options.operator.user != "ops" || options.target != "root@203.0.113.7:22" || options.expectedHostKey != "" || options.config.env != project.configEnv {
 		t.Fatalf("invalid pre-attestation setup options: %#v", options)
+	}
+}
+
+func TestRecreateRequiresPostgresBackupRecipientBeforeDestruction(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	configPath := filepath.Join(dir, "config.json")
+	for name, body := range map[string]string{
+		"config.json": fmt.Sprintf(`{
+  "version": 2, "app": "demo", "domain": "demo.example.com",
+  "server": {"host": "203.0.113.7", "user": "deploy"},
+  "deploy": {"compose_files": ["docker-compose.yml"]},
+  "services": {"web": {"port": 3000, "healthcheck": {"type": "http", "path": "/health"}}},
+  "setup": {"operator_user": "ops", "operator_public_key": %q},
+  "infrastructure": {"driver": "pvecli", "pvecli_config": "pvecli.toml",
+    "terraform_resource": "proxmox_virtual_environment_container.shuttle",
+    "guest_type": "lxc", "guest_id": 240, "public_key": %q, "allow_recreate": true}
+}`, writeOperatorPublicKey(t), writeOperatorPublicKey(t)),
+		"docker-compose.yml": "services:\n  web:\n    build: .\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n",
+		"pvecli":             "#!/bin/sh\nexit 81\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd := newInfraCommand()
+	cmd.SetArgs([]string{"recreate", "--yes", "--config", configPath})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "before destroying the guest") || !strings.Contains(err.Error(), "database.backup.recipient") {
+		t.Fatalf("recreate accepted setup without a PostgreSQL backup recipient: %v", err)
 	}
 }
 

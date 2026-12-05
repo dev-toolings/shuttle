@@ -753,24 +753,24 @@ func checkDNSPointsToServer(domain string) Check {
 	}
 }
 
-// checkDatabaseBackup detects a recent backup artifact or a backup-related cron job.
+// checkDatabaseBackup requires the native timer and a recent encrypted archive.
 func checkDatabaseBackup(adapter execx.Adapter) CheckResult {
 	timer := adapter.Run("systemctl is-enabled --quiet shuttle-postgres-backup.timer && systemctl is-active --quiet shuttle-postgres-backup.timer", 3*time.Second)
-	artifactsRes := adapter.Run(pipefailCommand("find /var/backups/shuttle-postgres -maxdepth 1 -type f -name '*.sql.gz' -mtime -2 2>/dev/null | sed -n '1,5p'"), 5*time.Second)
+	artifactsRes := adapter.Run(pipefailCommand("find /var/backups/shuttle-postgres -maxdepth 1 -type f -name '*.sql.gz.age' -mtime -2 2>/dev/null | sed -n '1,5p'"), 5*time.Second)
 	artifacts := nonEmptyLines(artifactsRes.Stdout)
 	if timer.ExitCode == 0 && artifactsRes.ExitCode == 0 && len(artifacts) > 0 {
 		return CheckResult{
 			ID: "db.no_backup_detected", Title: "Database backups are configured",
 			Category: "backups", Severity: High, Status: Passed,
-			Summary:  fmt.Sprintf("The backup timer is active and %d recent local backup(s) exist.", len(artifacts)),
+			Summary:  fmt.Sprintf("The backup timer is active and %d recent encrypted backup(s) exist.", len(artifacts)),
 			Evidence: map[string]any{"artifacts": artifacts, "timerActive": true},
 		}
 	}
 	return CheckResult{
 		ID: "db.no_backup_detected", Title: "Database backups are configured",
 		Category: "backups", Severity: High, Status: Failed,
-		Summary:     "The native PostgreSQL backup timer is inactive or no recent local backup exists.",
-		Remediation: "Enable shuttle-postgres-backup.timer and run /usr/local/sbin/shuttle-postgres-backup once.",
+		Summary:     "The native PostgreSQL backup timer is inactive or no recent encrypted backup exists.",
+		Remediation: "Set database.backup.recipient in config.json and run shuttle setup to configure encrypted backups.",
 		Evidence:    map[string]any{"artifacts": artifacts, "timerActive": timer.ExitCode == 0},
 	}
 }

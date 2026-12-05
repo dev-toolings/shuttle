@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"filippo.io/age"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 )
 
@@ -63,6 +64,7 @@ type DatabaseConfig struct {
 type DatabaseBackup struct {
 	Mode      string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	Retention int    `yaml:"retention,omitempty" json:"retention,omitempty"`
+	Recipient string `yaml:"recipient,omitempty" json:"recipient,omitempty"`
 }
 
 type DatabaseRole struct {
@@ -118,6 +120,11 @@ func validateDatabaseConfig(app string, cfg DatabaseConfig) error {
 	}
 	if cfg.Backup.Retention != 0 && cfg.Backup.Retention != 7 {
 		return fmt.Errorf("database.backup.retention must be 7")
+	}
+	if cfg.Backup.Recipient != "" {
+		if _, err := age.ParseX25519Recipient(cfg.Backup.Recipient); err != nil {
+			return errors.New("database.backup.recipient must be an age X25519 public recipient (age1...)")
+		}
 	}
 	if len(cfg.Roles) == 0 && len(cfg.Databases) == 0 {
 		return nil
