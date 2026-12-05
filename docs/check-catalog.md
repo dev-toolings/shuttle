@@ -49,8 +49,9 @@ configuration, a check can be skipped or not applicable.
 `security.sudo_logging_disabled` reads sudoers includes where they are declared
 and reads each included directory in lexical order, skipping names that
 contain a dot or end in a tilde. Global `Defaults` determine whether command
-logging is enabled. A scoped logging disable or an unreadable include leaves
-the check unverified and identifies its source file and line.
+logging is enabled. A scoped logging disable, an unparseable `Defaults`
+directive, or an unreadable include leaves the check unverified and
+identifies its source file and line.
 
 Local backups do not protect against losing the whole VPS.
 

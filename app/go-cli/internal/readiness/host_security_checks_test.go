@@ -254,6 +254,35 @@ func TestSudoLoggingSkipsUnreadablePolicy(t *testing.T) {
 	}
 }
 
+func TestSudoLoggingClassifiesDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		policy  string
+		want    Status
+		summary string
+	}{
+		{"comment before scoped disable", "# note \\\nDefaults:deploy !syslog\n", Skipped, "/etc/sudoers:2 (!syslog)"},
+		{"inline comment before global restore", "Defaults !syslog # note \\\nDefaults syslog=auth\n", Passed, "syslog facility auth"},
+		{"command regex with exclamation mark", "Defaults!^/usr/bin/[^[:space:]!]+$ !syslog\n", Skipped, "/etc/sudoers:1 (!syslog)"},
+		{"unparseable selector", "Defaults:deploy\n", Skipped, "/etc/sudoers:1"},
+		{"unparseable parameter list", "Defaults env_keep=\"unterminated\n", Skipped, "/etc/sudoers:1"},
+		{"unsupported logging assignment", "Defaults log_allowed=false\n", Skipped, "/etc/sudoers:1"},
+		{"scoped numeric user", "Defaults:#1000 !syslog\n", Skipped, "/etc/sudoers:1 (!syslog)"},
+		{"continued Defaults with quoted hash", "Defaults !syslog, \\\n logfile=\"/var/log/sudo#events.log\"\n", Passed, "logfile /var/log/sudo#events.log"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := scriptedAdapter{respond: func(string) execx.Result {
+				return execx.Result{Stdout: tc.policy}
+			}}
+			got := checkSudoLogging(adapter)
+			if got.Status != tc.want || !strings.Contains(got.Summary, tc.summary) ||
+				(tc.want == Skipped && got.SkipReason != EvidenceUnavailable) {
+				t.Fatalf("want %s with %q, got %+v", tc.want, tc.summary, got)
+			}
+		})
+	}
+}
+
 func TestSudoLoggingFollowsIncludesInPlace(t *testing.T) {
 	const policy = "@includedir /etc/sudoers.d\nDefaults !syslog\n"
 	const dropIn = "Defaults syslog=authpriv\n"

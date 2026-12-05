@@ -67,13 +67,20 @@ printf '%s\n' "$body" | awk 'BEGIN{IGNORECASE=1} /Failed password|Invalid user|a
 }
 
 var (
-	sudoersIncludePath = regexp.MustCompile(`^(?:"((?:[^"\\]|\\.)*)"|((?:[^\s#"\\]|\\.)+))\s*(?:#.*)?$`)
-	sudoersPathEscape  = regexp.MustCompile(`\\(.)`)
-	sudoersDefaults    = regexp.MustCompile(`^Defaults(?:([:>@!])\s*` + sudoersSelector + `(?:\s*,\s*` + sudoersSelector + `)*)?\s+(.*)$`)
-	sudoersParams      = regexp.MustCompile(`(?:\\.|"(?:[^"\\]|\\.)*"|[^,"#\\])+|#.*`)
+	sudoersIncludePath   = regexp.MustCompile(`^(?:"((?:[^"\\]|\\.)*)"|((?:[^\s#"\\]|\\.)+))$`)
+	sudoersLegacyInclude = regexp.MustCompile(`^#include(?:dir)?(?:[ \t]|$)`)
+	sudoersPathEscape    = regexp.MustCompile(`\\(.)`)
+	sudoersUserID        = regexp.MustCompile(`^#[0-9]+(?:[\s,]|$)`)
+	sudoersUserScope     = regexp.MustCompile(`^\s*Defaults[:>]\s*(?:` + sudoersSelector + `\s*,\s*)*(?:!\s*)*%?$`)
+	sudoersDefaults      = regexp.MustCompile(`^Defaults(?:([:>@!])\s*` + sudoersSelector + `(?:\s*,\s*` + sudoersSelector + `)*)?\s+(` + sudoersParam + `(?:\s*,\s*` + sudoersParam + `)*)$`)
+	sudoersParams        = regexp.MustCompile(sudoersParam)
 )
 
-const sudoersSelector = `(?:!\s*)*(?:\\.|"(?:[^"\\]|\\.)*"|[^\s,!"\\])+`
+const (
+	sudoersQuoted   = `"(?:[^"\\]|\\.)*"`
+	sudoersSelector = `(?:!\s*)*(?:\\.|` + sudoersQuoted + `|[^\s,!"\\])(?:\\.|` + sudoersQuoted + `|[^\s,"\\])*`
+	sudoersParam    = `((?:!\s*)*)([A-Za-z_][A-Za-z0-9_]*)(?:\s*([+-]?=)\s*(` + sudoersQuoted + `|(?:\\.|[^\s,"#\\])+))?`
+)
 
 // Sudo logs to syslog by default, even with no logfile directive.
 func checkSudoLogging(adapter execx.Adapter) CheckResult {
@@ -81,24 +88,30 @@ func checkSudoLogging(adapter execx.Adapter) CheckResult {
 	const main = "/etc/sudoers"
 	syslog, logfile, allowed, denied := "authpriv", "", true, true
 	var scopedDisables []string
-	err := walkSudoers(adapter, main, func(location, line string) {
+	err := walkSudoers(adapter, main, func(location, line string) error {
+		if !strings.HasPrefix(line, "Defaults") {
+			return nil
+		}
 		defaults := sudoersDefaults.FindStringSubmatch(line)
 		if defaults == nil {
-			return
+			return fmt.Errorf("%s could not parse sudoers Defaults", location)
 		}
-		for _, param := range sudoersParams.FindAllString(defaults[2], -1) {
-			if strings.HasPrefix(param, "#") {
-				break
+		for _, param := range sudoersParams.FindAllStringSubmatch(defaults[2], -1) {
+			if param[1] != "" && param[3] != "" {
+				return fmt.Errorf("%s could not parse sudoers Defaults", location)
 			}
-			param = strings.TrimSpace(param)
-			negated := false
-			for strings.HasPrefix(param, "!") {
-				negated = !negated
-				param = strings.TrimSpace(param[1:])
+			negated := strings.Count(param[1], "!")%2 != 0
+			name, value := param[2], strings.Trim(param[4], `"`)
+			switch name {
+			case "syslog", "logfile":
+				if !negated && (param[3] != "=" || value == "") {
+					return fmt.Errorf("%s could not parse sudoers Defaults for %s", location, name)
+				}
+			case "log_allowed", "log_denied":
+				if param[3] != "" {
+					return fmt.Errorf("%s could not parse sudoers Defaults for %s", location, name)
+				}
 			}
-			name, value, _ := strings.Cut(param, "=")
-			name = strings.TrimSpace(name)
-			value = strings.Trim(strings.TrimSpace(value), `"`)
 			if defaults[1] != "" {
 				switch name {
 				case "syslog", "logfile", "log_allowed", "log_denied":
@@ -127,6 +140,7 @@ func checkSudoLogging(adapter execx.Adapter) CheckResult {
 				denied = !negated
 			}
 		}
+		return nil
 	})
 	result := CheckResult{ID: id, Title: title, Category: "security", Severity: Medium,
 		Remediation: "Review the Defaults entries that disable event logging, then validate the policy with visudo -c."}
@@ -164,8 +178,31 @@ func checkSudoLogging(adapter execx.Adapter) CheckResult {
 	return result
 }
 
+// Strip comments before deciding whether a physical line continues.
+func stripSudoersComment(line string) (string, bool) {
+	quoted := false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			if i == len(line)-1 {
+				return line, true
+			}
+			i++
+		case '"':
+			quoted = !quoted
+		case '#':
+			if quoted || (strings.TrimSpace(line[:i]) == "" && sudoersLegacyInclude.MatchString(line[i:])) ||
+				(sudoersUserID.MatchString(line[i:]) && sudoersUserScope.MatchString(line[:i])) {
+				continue
+			}
+			return line[:i], false
+		}
+	}
+	return line, false
+}
+
 // Walk includes before resuming the parent file, preserving source line numbers.
-func walkSudoers(adapter execx.Adapter, main string, visit func(location, line string)) error {
+func walkSudoers(adapter execx.Adapter, main string, visit func(location, line string) error) error {
 	run := func(command string) execx.Result {
 		return adapter.Run("if [ $(id -u) != 0 ] && sudo -n true >/dev/null 2>&1; then exec sudo -n "+command+"; fi; exec "+command, 3*time.Second)
 	}
@@ -180,13 +217,13 @@ func walkSudoers(adapter execx.Adapter, main string, visit func(location, line s
 		if res.ExitCode != 0 {
 			return fmt.Errorf("%s: could not read %s with available privilege", includedAt, file)
 		}
-		lines := strings.Split(res.Stdout, "\n")
+		lines := strings.Split(strings.TrimSuffix(res.Stdout, "\n"), "\n")
 		for i := 0; i < len(lines); i++ {
 			start := i + 1
-			line := lines[i]
-			for i+1 < len(lines) && strings.HasSuffix(line, "\\") {
+			line, continued := stripSudoersComment(lines[i])
+			for i+1 < len(lines) && continued {
 				i++
-				line = strings.TrimSuffix(line, "\\") + " " + lines[i]
+				line, continued = stripSudoersComment(strings.TrimSuffix(line, "\\") + " " + lines[i])
 			}
 			line = strings.TrimSpace(line)
 			location := fmt.Sprintf("%s:%d", file, start)
@@ -237,7 +274,9 @@ func walkSudoers(adapter execx.Adapter, main string, visit func(location, line s
 					return err
 				}
 			default:
-				visit(location, line)
+				if err := visit(location, line); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
