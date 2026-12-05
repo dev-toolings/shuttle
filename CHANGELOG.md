@@ -1,5 +1,36 @@
 # Shuttle: active changes
 
+## Audit fixes: secrets, PostgreSQL, deploy hooks and rollback
+
+- Breaking: native PostgreSQL hosts need `database.backup.recipient`, an age
+  X25519 public key. The backup timer now writes `*.sql.gz.age` archives
+  through the installed helper and removes the former plaintext `*.sql.gz`
+  dumps after the first durable encrypted one. `setup` and `infra recreate`
+  refuse a native PostgreSQL host without it. See [backups](docs/backups.md).
+- Breaking: a pre-deploy hook is derived by the helper from the signed rendered
+  stack (environment, secrets, credentials, limits and security options), after
+  a journaled step that creates the application networks and the managed
+  database. A first release with a migration hook now succeeds, and a retry
+  resumes. Update the CLI and the root helper together: a deploy with a hook
+  refuses an older helper before reserving anything.
+- PostgreSQL role passwords go to `psql` through stdin, never through process
+  arguments. `setup` keeps the other rules of `pg_hba.conf` and manages one
+  block at the end of the file; it refuses, without changing anything, an
+  earlier rule that would shadow Shuttle's access.
+- A failed post-deploy ready probe restores the previous release. A rejected
+  Caddy reload restores the previous route fragment.
+- Existing-stack upgrades wait until running tasks use the manifest digests
+  (Swarm jobs included, with their retries) and honor `timeout_seconds` when
+  every image is reused.
+- The build-context secret check reads the ignore file of the Dockerfile
+  actually built. Application stacks can no longer mount the shared Caddy
+  certificate volumes. Concurrent secret-store writes no longer lose an update.
+- Application names that start with a digit are accepted everywhere;
+  PostgreSQL identifiers for them start with `app_`.
+- Releases cross-compile every target without CGO.
+- Bay releases a preview's superseded image on update, after draining its
+  services, unless another preview still deploys it.
+
 ## Doctor checks the CPU load and sudo logging
 
 - `shuttle doctor` adds `system.cpu_load_high`, which fails when the 15-minute

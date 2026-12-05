@@ -233,15 +233,17 @@ database relay running while the API and frontend start in sequence. The
 Frontends with a runtime-only API binding can build alongside the API.
 `shuttle bay cache status` reports the Proxmox builder's cache usage and
 `shuttle bay cache prune --yes` clears unused builder cache. Bay keeps the
-latest per-component layer cache in the VPS registry, and `down` deletes a
-preview's images unless another preview of the project deploys them.
+latest per-component layer cache in the VPS registry. `down` deletes a
+preview's images, and an update releases the image it replaces, unless another
+preview of the project deploys them.
 Each preview can run its own [Redis, RabbitMQ and Meilisearch](docs/bay.md#preview-data-services)
 inside its stack, next to a database on the host's native PostgreSQL.
 Optional workers run the same digest as the API.
 
 For an existing platform-owned Swarm, see
-[existing-stack deployments](docs/existing-stack.md). After a digest-verified
-upgrade, `retention.keep_releases` (default 1, minimum 1) removes superseded
+[existing-stack deployments](docs/existing-stack.md). An upgrade is verified when
+the running tasks use the manifest digests (completed tasks for Swarm jobs),
+within `timeout_seconds`. After a digest-verified upgrade, `retention.keep_releases` (default 1, minimum 1) removes superseded
 release tags and registry manifests only from the configured build repositories.
 Live service and task images stay protected. Cleanup failures warn without
 failing the upgrade; platform-owned offline registry GC reclaims unreferenced
@@ -288,7 +290,7 @@ blobs. Rollback completes inside the platform apply command before cleanup runs.
 | --- | --- |
 | `setup` | Measured budget of 600 seconds by default, configurable from 120 to 7,200 seconds. A safe convergence succeeds even past the budget; the CLI then warns about the overrun. |
 | `deploy` | Measured source-to-production budget, by default per framework: 45 seconds for Laravel and Symfony, 30 seconds for the other presets, configurable from 10 to 600 seconds. A healthy release that exceeds it stays in production and the deploy succeeds with a warning. |
-| Retention | Two releases, 5 GiB of registry cache per application, seven local PostgreSQL backups and at least 20% free space. Before measuring that space, `deploy` asks the helper to reclaim the images of releases the application has moved past: a host full of its own leftovers is cleaned, not blocked. |
+| Retention | Two releases, 5 GiB of registry cache per application, seven encrypted local PostgreSQL backups and at least 20% free space. Before measuring that space, `deploy` asks the helper to reclaim the images of releases the application has moved past: a host full of its own leftovers is cleaned, not blocked. |
 | Memory | `deploy` refuses a promotion when the host's available memory (`MemAvailable`) is below the sum of the stack's service memory limits. A start-first rolling update needs that margin on top of what runs. The refusal names each service and its limit; lowering `services.<name>.resources.memory` is the answer. Default 768 MiB per service: three services need 2.25 GiB available. |
 | Deploy history | Each real `shuttle deploy` (not `--dry-run`), successful or failed, writes `~/.config/shuttle/history/<app>/YYYY-MM-DD_HH-MM-SS-deploy.log` on the workstation: status, start and end, total duration, the build, push and promotion durations it measured, and the first line of the error. Files older than seven days are removed at the next deploy of that application. A history write that fails only warns. |
 | Cleanup | No `docker system prune`: only artifacts Shuttle owns are removed. The root helper writes each decision to the host journal (`journalctl -t shuttle-root`). |
@@ -305,7 +307,9 @@ blobs. Rollback completes inside the platform apply command before cleanup runs.
 
 Encrypted application backups, the isolated native PostgreSQL restore and the
 optional AWS S3 or Cloudflare R2 export are described in the
-[backup guide](docs/backups.md). Installs and deploys use the latest stable
+[backup guide](docs/backups.md). The native PostgreSQL timer encrypts its local
+dumps for the age public key in `database.backup.recipient`; `setup` refuses a
+native PostgreSQL host without it. Installs and deploys use the latest stable
 versions and their exact digests. Trivy is optional, through
 `doctor --scan-images`, and its results do not block these operations; see the
 [version and CVE policy](docs/image-security.md). `doctor --outdated` lists,
