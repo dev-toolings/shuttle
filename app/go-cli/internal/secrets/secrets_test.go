@@ -102,6 +102,44 @@ func TestStoreRejectsWrongPassphrase(t *testing.T) {
 	}
 }
 
+func TestStorePreservesConcurrentUpdates(t *testing.T) {
+	store := Store{Path: filepath.Join(t.TempDir(), "secrets.enc"), Passphrase: "test-passphrase"}
+	runTogether := func(first, second func() error) {
+		t.Helper()
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		for _, update := range []func() error{first, second} {
+			go func() {
+				<-start
+				results <- update()
+			}()
+		}
+		close(start)
+		for range 2 {
+			if err := <-results; err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	runTogether(func() error { return store.Set("FIRST", "first") }, func() error { return store.Set("SECOND", "second") })
+	entries, err := store.loadEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries["FIRST"].Value != "first" || entries["SECOND"].Value != "second" {
+		t.Fatal("one of the concurrent sets was lost")
+	}
+
+	runTogether(func() error { return store.Set("THIRD", "third") }, func() error { return store.Remove("FIRST") })
+	entries, err = store.loadEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := entries["FIRST"]; exists || entries["SECOND"].Value != "second" || entries["THIRD"].Value != "third" {
+		t.Fatal("one of the concurrent set and remove updates was lost")
+	}
+}
+
 func TestStorePreservesVersionForUnchangedValueAndRotatesChangedValue(t *testing.T) {
 	dir := t.TempDir()
 	store := Store{Path: filepath.Join(dir, "secrets.enc"), Passphrase: "passphrase"}
