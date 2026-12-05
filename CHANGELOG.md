@@ -39,7 +39,9 @@
 
 - `shuttle doctor` adds `system.cpu_load_high`, which fails when the 15-minute
   load average reaches one per core, and `security.sudo_logging_disabled`,
-  which fails when the sudo policy turns its audit trail off. Both come from a
+  which reads the policy through sudo's own `cvtsudoers` and fails when global
+  Defaults leave sudo events with no local destination. It reports Skipped
+  under sudo-rs, on any diagnostic, or when scoped Defaults touch logging. Both come from a
   comparison with [nuver-labs/vps-audit](https://github.com/nuver-labs/vps-audit),
   now listed in the [check catalog](docs/check-catalog.md).
 
