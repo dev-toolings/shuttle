@@ -13,6 +13,9 @@
   database. A first release with a migration hook now succeeds, and a retry
   resumes. Update the CLI and the root helper together: a deploy with a hook
   refuses an older helper before reserving anything.
+- With a pre-deploy hook, the helper validates the signed stack with
+  `docker stack config` before preparing resources or running the hook, so a
+  stack Docker would reject never runs its migration.
 - PostgreSQL role passwords go to `psql` through stdin, never through process
   arguments. `setup` keeps the other rules of `pg_hba.conf` and manages one
   block at the end of the file; it refuses, without changing anything, an
