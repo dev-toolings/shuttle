@@ -17,6 +17,44 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestPostgresRolePasswordUsesOnlyStdin(t *testing.T) {
+	const password = "fixture-role-password"
+	for _, tc := range []struct {
+		action string
+		exists bool
+		sql    string
+	}{
+		{"create", false, "CREATE ROLE app LOGIN PASSWORD"},
+		{"alter", true, "ALTER ROLE app PASSWORD"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			input := filepath.Join(t.TempDir(), "stdin")
+			original := postgresPasswordCommand
+			t.Cleanup(func() { postgresPasswordCommand = original })
+			postgresPasswordCommand = func(name string, args ...string) *exec.Cmd {
+				if strings.Contains(strings.Join(append([]string{name}, args...), "\x00"), password) {
+					t.Fatal("PostgreSQL process arguments expose the password")
+				}
+				if name != "/usr/sbin/runuser" || !slices.Equal(args, []string{"-u", "postgres", "--", "/usr/bin/psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "-"}) {
+					t.Fatal("expected psql to read stdin with startup files disabled and stop on SQL errors")
+				}
+				return exec.Command("/bin/sh", "-c", `cat >"$1"; cat "$1"; cat "$1" >&2; exit 1`, "psql-stub", input)
+			}
+			err := ensurePostgresRole("app", password, tc.exists)
+			if err == nil || err.Error() != tc.action+" PostgreSQL role app failed" {
+				t.Fatal("expected the role failure diagnostic without subprocess output")
+			}
+			body, err := os.ReadFile(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != tc.sql+" '"+password+"';\n" {
+				t.Fatal("psql stdin did not receive the complete password statement")
+			}
+		})
+	}
+}
+
 type removalProbeCalls struct {
 	installed int
 	database  int

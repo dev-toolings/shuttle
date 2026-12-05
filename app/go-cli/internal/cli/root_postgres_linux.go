@@ -162,13 +162,16 @@ var (
 	removalRoleExists     = postgresRoleExists
 )
 
+var postgresPasswordCommand = exec.Command
+
 // runPostgresPasswordStatement executes a statement that carries a credential.
 // Its output is deliberately dropped: psql echoes the failing statement, and a
 // password in an error message is a password in the deploy log.
 func runPostgresPasswordStatement(action, identifier, statement string) error {
-	command := exec.Command("/usr/sbin/runuser", "-u", "postgres", "--", "/usr/bin/psql", "-v", "ON_ERROR_STOP=1", "-c", statement)
+	command := postgresPasswordCommand("/usr/sbin/runuser", "-u", "postgres", "--", "/usr/bin/psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "-")
 	command.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
-	if _, err := command.CombinedOutput(); err != nil {
+	command.Stdin = strings.NewReader(statement + ";\n")
+	if err := command.Run(); err != nil {
 		return fmt.Errorf("%s PostgreSQL role %s failed", action, identifier)
 	}
 	return nil
