@@ -227,12 +227,19 @@ func TestSudoLoggingFailsOnlyWhenLoggingIsTurnedOff(t *testing.T) {
 		"syslog disabled":               {stock + "Defaults !syslog\n", Failed},
 		"syslog disabled with logfile":  {stock + "Defaults !syslog, logfile=/var/log/sudo.log\n", Passed},
 		"allowed commands not logged":   {stock + "Defaults !log_allowed\n", Failed},
-		"one user hidden from syslog":   {stock + "Defaults:deploy !syslog\n", Failed},
+		"one user hidden from syslog":   {stock + "Defaults:deploy !syslog\n", Skipped},
+		"runas scope disables logfile":  {stock + "Defaults>root, deploy !logfile\n", Skipped},
+		"host scope disables syslog":    {stock + "Defaults@server !syslog\n", Skipped},
 		"commented out disable":         {stock + "# Defaults !syslog\n", Passed},
 		"syslog disabled then restored": {stock + "Defaults !syslog\nDefaults syslog=auth\n", Passed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			adapter := scriptedAdapter{respond: func(string) execx.Result { return execx.Result{ExitCode: 0, Stdout: tc.sudoers} }}
+			adapter := scriptedAdapter{respond: func(command string) execx.Result {
+				if strings.Contains(command, "find -L") {
+					return execx.Result{}
+				}
+				return execx.Result{Stdout: tc.sudoers}
+			}}
 			if got := checkSudoLogging(adapter); got.Status != tc.want || got.Severity != Medium {
 				t.Fatalf("want %s at Medium, got %+v", tc.want, got)
 			}
@@ -244,5 +251,76 @@ func TestSudoLoggingSkipsUnreadablePolicy(t *testing.T) {
 	adapter := scriptedAdapter{respond: func(string) execx.Result { return execx.Result{ExitCode: 2} }}
 	if got := checkSudoLogging(adapter); got.Status != Skipped {
 		t.Fatalf("an unreadable sudoers policy must be skipped, not judged: %+v", got)
+	}
+}
+
+func TestSudoLoggingFollowsIncludesInPlace(t *testing.T) {
+	const policy = "@includedir /etc/sudoers.d\nDefaults !syslog\n"
+	const dropIn = "Defaults syslog=authpriv\n"
+	adapter := scriptedAdapter{respond: func(command string) execx.Result {
+		switch {
+		case strings.Contains(command, "for f in /etc/sudoers.d/*"):
+			return execx.Result{Stdout: policy + dropIn}
+		case strings.Contains(command, "find -L") && strings.Contains(command, "/etc/sudoers.d"):
+			return execx.Result{Stdout: "10-system\x00"}
+		case strings.Contains(command, "/etc/sudoers.d/10-system"):
+			return execx.Result{Stdout: dropIn}
+		case strings.Contains(command, "/etc/sudoers"):
+			return execx.Result{Stdout: policy}
+		default:
+			t.Fatalf("unexpected probe: %s", command)
+			return execx.Result{ExitCode: 1}
+		}
+	}}
+	if got := checkSudoLogging(adapter); got.Status != Failed {
+		t.Fatalf("the global disable after the include must fail: %+v", got)
+	}
+}
+
+func TestSudoLoggingSkipsOverlappingScopedDisables(t *testing.T) {
+	adapter := scriptedAdapter{respond: func(string) execx.Result {
+		return execx.Result{Stdout: "Defaults logfile=/var/log/sudo.log\nDefaults:deploy !syslog\nDefaults!/usr/bin/id !logfile\n"}
+	}}
+	got := checkSudoLogging(adapter)
+	if got.Status != Skipped || got.SkipReason != EvidenceUnavailable || !strings.Contains(got.Summary, "/etc/sudoers:2") || !strings.Contains(got.Summary, "/etc/sudoers:3") {
+		t.Fatalf("overlapping scoped disables must be unverified and name both lines: %+v", got)
+	}
+}
+
+func TestSudoLoggingSkipsUnreadableInclude(t *testing.T) {
+	adapter := scriptedAdapter{respond: func(command string) execx.Result {
+		if strings.Contains(command, "/etc/policy/restricted") {
+			return execx.Result{ExitCode: 2}
+		}
+		return execx.Result{Stdout: "# Local policy\n#include /etc/policy/restricted\n"}
+	}}
+	got := checkSudoLogging(adapter)
+	if got.Status != Skipped || got.SkipReason != EvidenceUnavailable || !strings.Contains(got.Summary, "/etc/sudoers:2") || !strings.Contains(got.Summary, "/etc/policy/restricted") {
+		t.Fatalf("unreadable include must be unverified and name its origin and target: %+v", got)
+	}
+}
+
+func TestSudoLoggingFollowsNestedIncludesInLexicalOrder(t *testing.T) {
+	policies := map[string]string{
+		"/etc/sudoers":                  "@include \"/etc/policy/main policy\"\n",
+		"/etc/policy/main policy":       "#includedir dropins\n",
+		"/etc/policy/dropins/10":        "#include ../enable\n",
+		"/etc/policy/dropins/2":         "Defaults !syslog\n",
+		"/etc/policy/dropins/../enable": "Defaults syslog=auth\n",
+	}
+	adapter := scriptedAdapter{respond: func(command string) execx.Result {
+		if strings.Contains(command, "find -L '/etc/policy/dropins/.'") {
+			return execx.Result{Stdout: "2\x0010\x003.disabled\x004~\x00"}
+		}
+		for file, policy := range policies {
+			if strings.Contains(command, "cat -- "+shellQuote(file)) {
+				return execx.Result{Stdout: policy}
+			}
+		}
+		t.Fatalf("unexpected probe: %s", command)
+		return execx.Result{ExitCode: 1}
+	}}
+	if got := checkSudoLogging(adapter); got.Status != Failed {
+		t.Fatalf("the lexically last drop-in must disable logging: %+v", got)
 	}
 }

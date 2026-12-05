@@ -46,6 +46,12 @@ configuration, a check can be skipped or not applicable.
 | `system` | `system.apparmor_inactive` `system.apt_cache_stale` `system.cpu_load_high` `system.disk_space_low` `system.fail2ban_inactive` `system.fail2ban_sshd_jail_inactive` `system.fail2ban_sshd_port` `system.failed_units` `system.memory_low` `system.os_supported` `system.other_updates_pending` `system.reboot_required` `system.security_updates_pending` `system.swap_missing` `system.time_sync_inactive` `system.unattended_security_policy` `system.unattended_upgrades_inactive` `system.updates_pending` |
 | `tls` | `tls.cert_missing` `tls.hsts_missing` |
 
+`security.sudo_logging_disabled` reads sudoers includes where they are declared
+and reads each included directory in lexical order, skipping names that
+contain a dot or end in a tilde. Global `Defaults` determine whether command
+logging is enabled. A scoped logging disable or an unreadable include leaves
+the check unverified and identifies its source file and line.
+
 Local backups do not protect against losing the whole VPS.
 
 The `shuttle debug` views do not bypass this contract: they go through signed
