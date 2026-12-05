@@ -100,7 +100,7 @@ func deleteBayManifest(ctx context.Context, repo, digest string) error {
 // releaseImages removes the preview's images that no other recorded preview of
 // the project deploys: the node copy, the registry manifest and the build
 // attestations that name it. A later up with the same inputs rebuilds.
-func (h bayHost) releaseImages(ctx context.Context, r *bayRecord) error {
+func (h bayHost) releaseImages(ctx context.Context, r *bayRecord, images map[string]string) error {
 	rows, e := h.all()
 	if e != nil {
 		return e
@@ -118,7 +118,7 @@ func (h bayHost) releaseImages(ctx context.Context, r *bayRecord) error {
 	if e != nil && !os.IsNotExist(e) {
 		return e
 	}
-	for k, ref := range r.Images {
+	for k, ref := range images {
 		if used[ref] {
 			continue
 		}
@@ -140,7 +140,15 @@ func (h bayHost) releaseImages(ctx context.Context, r *bayRecord) error {
 	}
 	return nil
 }
-func (h bayHost) build(ctx context.Context, r *bayRecord, k string) (string, bool, error) {
+
+type bayImageBuild struct {
+	work                bayWork
+	repo, cache, cached string
+}
+
+// prepareBuild claims a cached image or frees the previous one before a new
+// build starts. The previous revision's services must already be stopped.
+func (h bayHost) prepareBuild(ctx context.Context, r *bayRecord, k string) (bayImageBuild, error) {
 	c := h.policy.Components[k]
 	args := map[string]string{}
 	if c.SiteBinding != "" {
@@ -165,33 +173,79 @@ func (h bayHost) build(ctx context.Context, r *bayRecord, k string) (string, boo
 			r.Commits[c.Repo], c.Dockerfile, h.policy.BuildUser, h.policy.Builder, args})
 	}
 	repo := bay.ImageRepository(h.project, k)
-	cache := filepath.Join(h.root, "attestations", identity)
-	if b, e := os.ReadFile(cache); e == nil {
-		digest := string(b)
-		ok, e := bayManifestAvailable(ctx, repo, digest)
-		if e != nil {
-			return "", false, e
+	build := bayImageBuild{
+		work: bayWork{Action: "build", Repo: h.policy.Repositories[c.Repo], Commit: r.Commits[c.Repo], Dockerfile: c.Dockerfile, Tag: repo + ":" + identity, Builder: h.policy.Builder, Args: args},
+		repo: repo, cache: filepath.Join(h.root, "attestations", identity),
+	}
+	err := bayShared(func() error {
+		if b, e := os.ReadFile(build.cache); e == nil {
+			digest := string(b)
+			ok, e := bayManifestAvailable(ctx, repo, digest)
+			if e != nil {
+				return e
+			}
+			if ok {
+				build.cached = repo + "@" + digest
+			}
+		} else if !os.IsNotExist(e) {
+			return e
 		}
-		if ok {
-			return repo + "@" + digest, true, nil
+		previous := r.Images[k]
+		if previous == build.cached {
+			return nil
 		}
-	} else if !os.IsNotExist(e) {
-		return "", false, e
-	}
-	res, e := h.worker(ctx, bayWork{Action: "build", Repo: h.policy.Repositories[c.Repo], Commit: r.Commits[c.Repo], Dockerfile: c.Dockerfile, Tag: repo + ":" + identity, Builder: h.policy.Builder, Args: args})
-	if e != nil {
-		return "", false, e
-	}
-	ok, e := bayManifestAvailable(ctx, repo, res.Digest)
-	if e != nil || !ok {
-		return "", false, fmt.Errorf("builder digest is unavailable in Bay registry: %v", e)
-	}
-	if e = os.MkdirAll(filepath.Dir(cache), 0700); e == nil {
-		e = writeRootFile(cache, []byte(res.Digest), 0600)
-	}
-	return repo + "@" + res.Digest, false, e
+		if previous != "" {
+			if e := h.releaseImages(ctx, r, map[string]string{k: previous}); e != nil {
+				return e
+			}
+		}
+		if build.cached == "" {
+			delete(r.Images, k)
+		} else {
+			r.Images[k] = build.cached
+		}
+		return h.save(r, r.Phase)
+	})
+	return build, err
 }
-func (h *bayHost) up(ctx context.Context, id bay.Identity, req bay.Request, operation string) (string, error) {
+
+func (h bayHost) build(ctx context.Context, build bayImageBuild) (string, error) {
+	if build.cached != "" {
+		return build.cached, nil
+	}
+	res, e := h.worker(ctx, build.work)
+	if e != nil {
+		return "", e
+	}
+	if !bayDigest.MatchString(res.Digest) {
+		return "", errors.New("builder returned no verified image digest")
+	}
+	return build.repo + "@" + res.Digest, nil
+}
+
+func (h bayHost) recordBuild(ctx context.Context, r *bayRecord, k string, build bayImageBuild, ref string) error {
+	if build.cached != "" {
+		return nil
+	}
+	return bayShared(func() error {
+		// Persist ownership before volume checks or convergence can fail.
+		r.Images[k] = ref
+		if e := h.save(r, r.Phase); e != nil {
+			return e
+		}
+		digest := bay.ImageDigest(ref)
+		ok, e := bayManifestAvailable(ctx, build.repo, digest)
+		if e != nil || !ok {
+			return fmt.Errorf("builder digest is unavailable in Bay registry: %v", e)
+		}
+		if e := os.MkdirAll(filepath.Dir(build.cache), 0700); e != nil {
+			return e
+		}
+		return writeRootFile(build.cache, []byte(digest), 0600)
+	})
+}
+
+func (h *bayHost) up(ctx context.Context, id bay.Identity, req bay.Request, operation string) (_ string, err error) {
 	started := h.now()
 	services, e := h.policy.Services(req.Profile)
 	if e != nil {
@@ -348,9 +402,9 @@ func (h *bayHost) up(ctx context.Context, id bay.Identity, req bay.Request, oper
 			r.MemoryMiB += worker.MemoryMiB
 		}
 	}
-	// Draining before a revision change also covers one-shot migration peak usage.
-	// No previous task or migration may overlap the new resource reservation.
-	if oldGen != "" && oldGen != generation {
+	// An interrupted revision can also have tasks left using its recorded images.
+	// Drain before replacing images or starting a new migration.
+	if oldGen != "" {
 		if e = h.route(ctx, r, ""); e != nil {
 			return "", e
 		}
@@ -366,25 +420,32 @@ func (h *bayHost) up(ctx context.Context, id bay.Identity, req bay.Request, oper
 	}
 	runtimeFull := req.Profile == "full" && h.policy.Components["web"].APIBindingRuntimeOnly
 	type imageResult struct {
-		ref    string
-		cached bool
-		err    error
+		ref string
+		err error
 	}
+	var web bayImageBuild
 	var webBuild <-chan imageResult
 	if runtimeFull {
+		web, e = h.prepareBuild(ctx, r, "web")
+		if e != nil {
+			return "", e
+		}
 		buildCtx, cancel := context.WithCancel(ctx)
 		result := make(chan imageResult, 1)
-		done := make(chan struct{})
-		buildHost, revision := *h, *r
+		buildHost := *h
 		go func() {
-			defer close(done)
-			ref, cached, err := buildHost.build(buildCtx, &revision, "web")
-			result <- imageResult{ref, cached, err}
+			ref, err := buildHost.build(buildCtx, web)
+			result <- imageResult{ref, err}
 		}()
 		webBuild = result
 		defer func() {
 			cancel()
-			<-done
+			if webBuild != nil {
+				image := <-webBuild
+				if image.err == nil {
+					err = errors.Join(err, h.recordBuild(ctx, r, "web", web, image.ref))
+				}
+			}
 		}()
 	}
 	var dbURL []byte
@@ -417,15 +478,25 @@ func (h *bayHost) up(ctx context.Context, id bay.Identity, req bay.Request, oper
 			return "", e
 		}
 		var image imageResult
+		var build bayImageBuild
 		if k == "web" && webBuild != nil {
+			build = web
 			image = <-webBuild
+			webBuild = nil
 		} else {
-			image.ref, image.cached, image.err = h.build(ctx, r, k)
+			build, e = h.prepareBuild(ctx, r, k)
+			if e != nil {
+				return "", e
+			}
+			image.ref, image.err = h.build(ctx, build)
 		}
 		if image.err != nil {
 			return "", image.err
 		}
-		ref, cached := image.ref, image.cached
+		ref := image.ref
+		if e = h.recordBuild(ctx, r, k, build, ref); e != nil {
+			return "", e
+		}
 		volumes, e := bayImageVolumes(ctx, bay.ImageRepository(h.project, k), bay.ImageDigest(ref))
 		if e != nil {
 			return "", e
@@ -433,8 +504,7 @@ func (h *bayHost) up(ctx context.Context, id bay.Identity, req bay.Request, oper
 		if e = bayVerifyMounts(volumes, h.policy.Components[k].StoragePath, k == "api" && withDB && len(h.policy.Database.Migrate) > 0); e != nil {
 			return "", e
 		}
-		warm = warm && cached
-		r.Images[k] = ref
+		warm = warm && build.cached != ""
 		var db []byte
 		if k == "api" {
 			db = dbURL
@@ -619,11 +689,11 @@ func (h bayHost) down(ctx context.Context, r *bayRecord) error {
 	if disk, e := bayReadFragment(bayFragmentPath(r)); e != nil || disk != "" {
 		return errors.New("route fragment absence unverified")
 	}
-	if e = h.releaseImages(ctx, r); e != nil {
-		return e
-	}
 	return bayShared(func() error {
 		if e := h.verifyAbsent(ctx, r.Identity, r.DBIntent); e != nil {
+			return e
+		}
+		if e := h.releaseImages(ctx, r, r.Images); e != nil {
 			return e
 		}
 		if e := os.Remove(h.recordPath(r.Identity.Key)); e != nil {

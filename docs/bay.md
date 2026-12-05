@@ -278,7 +278,9 @@ Each new build updates `:buildcache` in that project's API or web repository on
 the VPS registry. It contains reusable final-stage layers for subsequent builds,
 including after a worker cache prune or a VM replacement. Bay deploys a
 verified image digest and uses that digest to skip rebuilding when the
-recorded inputs match. The cache tag can move independently.
+recorded inputs match. The cache tag can move independently. After draining a
+preview's services, an update releases a superseded image unless another
+recorded preview still references it.
 
 `down`, and so `gc`, deletes the preview's images that no other recorded
 preview of the project deploys: the node copy, the registry manifest and the
