@@ -216,140 +216,84 @@ func TestDockerGatewayMTUMustFitTheDefaultRoute(t *testing.T) {
 	}
 }
 
-func TestSudoLoggingFailsOnlyWhenLoggingIsTurnedOff(t *testing.T) {
-	// The Ubuntu 24.04 and Debian 13 default: no logfile, sudo logs to syslog.
-	const stock = "Defaults\tenv_reset\nDefaults\tmail_badpass\nDefaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin\"\nDefaults\tuse_pty\n# Defaults:%sudo env_keep += \"HTTP_PROXY\"\n%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n"
-	for name, tc := range map[string]struct {
-		sudoers string
-		want    Status
-	}{
-		"stock syslog":                  {stock, Passed},
-		"syslog disabled":               {stock + "Defaults !syslog\n", Failed},
-		"syslog disabled with logfile":  {stock + "Defaults !syslog, logfile=/var/log/sudo.log\n", Passed},
-		"allowed commands not logged":   {stock + "Defaults !log_allowed\n", Failed},
-		"one user hidden from syslog":   {stock + "Defaults:deploy !syslog\n", Skipped},
-		"runas scope disables logfile":  {stock + "Defaults>root, deploy !logfile\n", Skipped},
-		"host scope disables syslog":    {stock + "Defaults@server !syslog\n", Skipped},
-		"commented out disable":         {stock + "# Defaults !syslog\n", Passed},
-		"syslog disabled then restored": {stock + "Defaults !syslog\nDefaults syslog=auth\n", Passed},
-	} {
-		t.Run(name, func(t *testing.T) {
-			adapter := scriptedAdapter{respond: func(command string) execx.Result {
-				if strings.Contains(command, "find -L") {
-					return execx.Result{}
-				}
-				return execx.Result{Stdout: tc.sudoers}
-			}}
-			if got := checkSudoLogging(adapter); got.Status != tc.want || got.Severity != Medium {
-				t.Fatalf("want %s at Medium, got %+v", tc.want, got)
-			}
-		})
-	}
-}
+func TestSudoLoggingUsesClassicSudoDefaults(t *testing.T) {
+	const header = "defaults_type,binding,name,operator,value\n"
+	const classic = "Sudo version 1.9.17p2\nSudoers policy plugin version 1.9.17p2\n"
+	const plainTools = "/usr/sbin/visudo\n/usr/bin/cvtsudoers\n"
+	const wsTools = "/usr/sbin/visudo.ws\n/usr/bin/cvtsudoers.ws\n"
 
-func TestSudoLoggingSkipsUnreadablePolicy(t *testing.T) {
-	adapter := scriptedAdapter{respond: func(string) execx.Result { return execx.Result{ExitCode: 2} }}
-	if got := checkSudoLogging(adapter); got.Status != Skipped {
-		t.Fatalf("an unreadable sudoers policy must be skipped, not judged: %+v", got)
-	}
-}
-
-func TestSudoLoggingClassifiesDefaults(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		policy  string
-		want    Status
-		summary string
+		name      string
+		version   execx.Result
+		tools     execx.Result
+		visudo    execx.Result
+		converter execx.Result
+		probes    int
+		want      Status
+		summary   string
 	}{
-		{"comment before scoped disable", "# note \\\nDefaults:deploy !syslog\n", Skipped, "/etc/sudoers:2 (!syslog)"},
-		{"inline comment before global restore", "Defaults !syslog # note \\\nDefaults syslog=auth\n", Passed, "syslog facility auth"},
-		{"command regex with exclamation mark", "Defaults!^/usr/bin/[^[:space:]!]+$ !syslog\n", Skipped, "/etc/sudoers:1 (!syslog)"},
-		{"unparseable selector", "Defaults:deploy\n", Skipped, "/etc/sudoers:1"},
-		{"unparseable parameter list", "Defaults env_keep=\"unterminated\n", Skipped, "/etc/sudoers:1"},
-		{"unsupported logging assignment", "Defaults log_allowed=false\n", Skipped, "/etc/sudoers:1"},
-		{"scoped numeric user", "Defaults:#1000 !syslog\n", Skipped, "/etc/sudoers:1 (!syslog)"},
-		{"continued Defaults with quoted hash", "Defaults !syslog, \\\n logfile=\"/var/log/sudo#events.log\"\n", Passed, "logfile /var/log/sudo#events.log"},
+		{name: "classic defaults", converter: execx.Result{Stdout: header + "defaults,,env_reset,=,true\n"}, probes: 4, want: Passed, summary: "Classic sudo event logging is configured"},
+		{name: "global destinations disabled", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,logfile,=,false\n"}, probes: 4, want: Failed},
+		{name: "scoped disable", converter: execx.Result{Stdout: header + "user,deploy,syslog,=,false\n"}, probes: 4, want: Skipped, summary: `user binding "deploy"`},
+		{name: "scoped enable", converter: execx.Result{Stdout: header + "command,\"/bin/echo, /bin/true\",log_servers,+=,log.example.test\n"}, probes: 4, want: Skipped, summary: `command binding "/bin/echo, /bin/true"`},
+		{name: "sudo-rs", version: execx.Result{Stdout: "sudo-rs 0.2.9\n"}, probes: 1, want: Skipped, summary: "sudo-rs or unknown sudo implementation: logging is not configured through classic Defaults"},
+		{name: "unknown first line", version: execx.Result{Stdout: "unknown sudo\n" + classic}, probes: 1, want: Skipped},
+		{name: "missing converter", tools: execx.Result{ExitCode: 127, Stdout: "/usr/sbin/visudo\n"}, probes: 2, want: Skipped},
+		{name: "ws binaries", tools: execx.Result{Stdout: wsTools}, converter: execx.Result{Stdout: header}, probes: 4, want: Passed},
+		{name: "visudo rejects policy", visudo: execx.Result{ExitCode: 1}, probes: 3, want: Skipped, summary: "visudo -c"},
+		{name: "converter stderr", converter: execx.Result{Stdout: header, Stderr: "\n"}, probes: 4, want: Skipped},
+		{name: "converter failure", converter: execx.Result{ExitCode: 1, Stdout: header}, probes: 4, want: Skipped},
+		{name: "converter timeout", converter: execx.Result{ExitCode: 124}, probes: 4, want: Skipped},
+		{name: "incorrect CSV header", converter: execx.Result{Stdout: "type,binding,name,operator,value\n"}, probes: 4, want: Skipped, summary: "malformed Defaults CSV"},
+		{name: "truncated CSV row", converter: execx.Result{Stdout: header + "defaults,,syslog,=\n"}, probes: 4, want: Skipped},
+		// cvtsudoers emits only the global !syslog when the next physical line
+		// continues a #1000 user rule and looks like a Defaults directive.
+		{name: "numeric user continuation", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\n"}, probes: 4, want: Failed},
+		{name: "last global value wins", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,syslog,=,auth\n"}, probes: 4, want: Passed},
+		{name: "local logfile", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,logfile,=,/var/log/sudo.log\n"}, probes: 4, want: Passed},
+		{name: "remote destination only", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,log_servers,=,log.example.test\n"}, probes: 4, want: Skipped, summary: "remote destination"},
+		{name: "allowed events disabled", converter: execx.Result{Stdout: header + "defaults,,log_allowed,=,false\n"}, probes: 4, want: Failed, summary: "log_allowed"},
+		{name: "denied events disabled", converter: execx.Result{Stdout: header + "defaults,,log_denied,=,false\n"}, probes: 4, want: Failed, summary: "log_denied"},
+		{name: "success priority disabled", converter: execx.Result{Stdout: header + "defaults,,syslog_goodpri,=,none\n"}, probes: 4, want: Failed, summary: "syslog_goodpri"},
+		{name: "denial priority disabled", converter: execx.Result{Stdout: header + "defaults,,syslog_badpri,=,false\n"}, probes: 4, want: Failed, summary: "syslog_badpri"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			adapter := scriptedAdapter{respond: func(string) execx.Result {
-				return execx.Result{Stdout: tc.policy}
+			version, toolPaths := tc.version, tc.tools
+			if version == (execx.Result{}) {
+				version.Stdout = classic
+			}
+			if toolPaths == (execx.Result{}) {
+				toolPaths.Stdout = plainTools
+			}
+			visudo, converter := "/usr/sbin/visudo", "/usr/bin/cvtsudoers"
+			if toolPaths.Stdout == wsTools {
+				visudo, converter = visudo+".ws", converter+".ws"
+			}
+			commands := []string{
+				"LC_ALL=C /usr/bin/sudo -V",
+				"for tool in /usr/sbin/visudo /usr/bin/cvtsudoers; do",
+				"LC_ALL=C exec " + visudo + " -c",
+				"LC_ALL=C exec " + converter + " -c /dev/null -i sudoers -f csv -d all -s aliases,privileges /etc/sudoers",
+			}
+			responses := []execx.Result{version, toolPaths, tc.visudo, tc.converter}
+			probes := 0
+			adapter := scriptedAdapter{respond: func(command string) execx.Result {
+				if probes >= tc.probes {
+					t.Fatalf("unexpected probe: %s", command)
+				}
+				if firstLine, _, _ := strings.Cut(command, "\n"); firstLine != commands[probes] {
+					t.Fatalf("probe %d: want %q, got %q", probes+1, commands[probes], command)
+				}
+				response := responses[probes]
+				probes++
+				return response
 			}}
-			got := checkSudoLogging(adapter)
-			if got.Status != tc.want || !strings.Contains(got.Summary, tc.summary) ||
+			got := evaluateCheck(adapter, checkSudoLogging)
+			if probes != tc.probes || got.Status != tc.want || got.Severity != Medium ||
+				!strings.Contains(got.Summary, tc.summary) ||
 				(tc.want == Skipped && got.SkipReason != EvidenceUnavailable) {
-				t.Fatalf("want %s with %q, got %+v", tc.want, tc.summary, got)
+				t.Fatalf("want %d probes and %s at Medium with %q, got %d probes and %+v", tc.probes, tc.want, tc.summary, probes, got)
 			}
 		})
-	}
-}
-
-func TestSudoLoggingFollowsIncludesInPlace(t *testing.T) {
-	const policy = "@includedir /etc/sudoers.d\nDefaults !syslog\n"
-	const dropIn = "Defaults syslog=authpriv\n"
-	adapter := scriptedAdapter{respond: func(command string) execx.Result {
-		switch {
-		case strings.Contains(command, "for f in /etc/sudoers.d/*"):
-			return execx.Result{Stdout: policy + dropIn}
-		case strings.Contains(command, "find -L") && strings.Contains(command, "/etc/sudoers.d"):
-			return execx.Result{Stdout: "10-system\x00"}
-		case strings.Contains(command, "/etc/sudoers.d/10-system"):
-			return execx.Result{Stdout: dropIn}
-		case strings.Contains(command, "/etc/sudoers"):
-			return execx.Result{Stdout: policy}
-		default:
-			t.Fatalf("unexpected probe: %s", command)
-			return execx.Result{ExitCode: 1}
-		}
-	}}
-	if got := checkSudoLogging(adapter); got.Status != Failed {
-		t.Fatalf("the global disable after the include must fail: %+v", got)
-	}
-}
-
-func TestSudoLoggingSkipsOverlappingScopedDisables(t *testing.T) {
-	adapter := scriptedAdapter{respond: func(string) execx.Result {
-		return execx.Result{Stdout: "Defaults logfile=/var/log/sudo.log\nDefaults:deploy !syslog\nDefaults!/usr/bin/id !logfile\n"}
-	}}
-	got := checkSudoLogging(adapter)
-	if got.Status != Skipped || got.SkipReason != EvidenceUnavailable || !strings.Contains(got.Summary, "/etc/sudoers:2") || !strings.Contains(got.Summary, "/etc/sudoers:3") {
-		t.Fatalf("overlapping scoped disables must be unverified and name both lines: %+v", got)
-	}
-}
-
-func TestSudoLoggingSkipsUnreadableInclude(t *testing.T) {
-	adapter := scriptedAdapter{respond: func(command string) execx.Result {
-		if strings.Contains(command, "/etc/policy/restricted") {
-			return execx.Result{ExitCode: 2}
-		}
-		return execx.Result{Stdout: "# Local policy\n#include /etc/policy/restricted\n"}
-	}}
-	got := checkSudoLogging(adapter)
-	if got.Status != Skipped || got.SkipReason != EvidenceUnavailable || !strings.Contains(got.Summary, "/etc/sudoers:2") || !strings.Contains(got.Summary, "/etc/policy/restricted") {
-		t.Fatalf("unreadable include must be unverified and name its origin and target: %+v", got)
-	}
-}
-
-func TestSudoLoggingFollowsNestedIncludesInLexicalOrder(t *testing.T) {
-	policies := map[string]string{
-		"/etc/sudoers":                  "@include \"/etc/policy/main policy\"\n",
-		"/etc/policy/main policy":       "#includedir dropins\n",
-		"/etc/policy/dropins/10":        "#include ../enable\n",
-		"/etc/policy/dropins/2":         "Defaults !syslog\n",
-		"/etc/policy/dropins/../enable": "Defaults syslog=auth\n",
-	}
-	adapter := scriptedAdapter{respond: func(command string) execx.Result {
-		if strings.Contains(command, "find -L '/etc/policy/dropins/.'") {
-			return execx.Result{Stdout: "2\x0010\x003.disabled\x004~\x00"}
-		}
-		for file, policy := range policies {
-			if strings.Contains(command, "cat -- "+shellQuote(file)) {
-				return execx.Result{Stdout: policy}
-			}
-		}
-		t.Fatalf("unexpected probe: %s", command)
-		return execx.Result{ExitCode: 1}
-	}}
-	if got := checkSudoLogging(adapter); got.Status != Failed {
-		t.Fatalf("the lexically last drop-in must disable logging: %+v", got)
 	}
 }

@@ -1,8 +1,10 @@
 package readiness
 
 import (
+	"encoding/csv"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,222 +68,88 @@ printf '%s\n' "$body" | awk 'BEGIN{IGNORECASE=1} /Failed password|Invalid user|a
 	return CheckResult{ID: "security.failed_ssh_logins_recent", Title: "Recent SSH authentication failures stay below the alert threshold", Category: "security", Severity: Medium, Status: ternaryStatus(count < threshold), Summary: ternary(count < threshold, fmt.Sprintf("%d failed SSH authentication event(s) in the last 24 hours.", count), fmt.Sprintf("%d failed SSH authentication events in the last 24 hours exceed the threshold of %d.", count, threshold)), Remediation: "Review the SSH journal, confirm Fail2ban bans offenders, and restrict upstream access if scanning persists.", Evidence: map[string]any{"windowHours": 24, "count": count, "threshold": threshold}}
 }
 
-var (
-	sudoersIncludePath   = regexp.MustCompile(`^(?:"((?:[^"\\]|\\.)*)"|((?:[^\s#"\\]|\\.)+))$`)
-	sudoersLegacyInclude = regexp.MustCompile(`^#include(?:dir)?(?:[ \t]|$)`)
-	sudoersPathEscape    = regexp.MustCompile(`\\(.)`)
-	sudoersUserID        = regexp.MustCompile(`^#[0-9]+(?:[\s,]|$)`)
-	sudoersUserScope     = regexp.MustCompile(`^\s*Defaults[:>]\s*(?:` + sudoersSelector + `\s*,\s*)*(?:!\s*)*%?$`)
-	sudoersDefaults      = regexp.MustCompile(`^Defaults(?:([:>@!])\s*` + sudoersSelector + `(?:\s*,\s*` + sudoersSelector + `)*)?\s+(` + sudoersParam + `(?:\s*,\s*` + sudoersParam + `)*)$`)
-	sudoersParams        = regexp.MustCompile(sudoersParam)
-)
-
-const (
-	sudoersQuoted   = `"(?:[^"\\]|\\.)*"`
-	sudoersSelector = `(?:!\s*)*(?:\\.|` + sudoersQuoted + `|[^\s,!"\\])(?:\\.|` + sudoersQuoted + `|[^\s,"\\])*`
-	sudoersParam    = `((?:!\s*)*)([A-Za-z_][A-Za-z0-9_]*)(?:\s*([+-]?=)\s*(` + sudoersQuoted + `|(?:\\.|[^\s,"#\\])+))?`
-)
-
-// Sudo logs to syslog by default, even with no logfile directive.
 func checkSudoLogging(adapter execx.Adapter) CheckResult {
-	const id, title = "security.sudo_logging_disabled", "Sudo commands leave an audit trail"
-	const main = "/etc/sudoers"
-	syslog, logfile, allowed, denied := "authpriv", "", true, true
-	var scopedDisables []string
-	err := walkSudoers(adapter, main, func(location, line string) error {
-		if !strings.HasPrefix(line, "Defaults") {
-			return nil
-		}
-		defaults := sudoersDefaults.FindStringSubmatch(line)
-		if defaults == nil {
-			return fmt.Errorf("%s could not parse sudoers Defaults", location)
-		}
-		for _, param := range sudoersParams.FindAllStringSubmatch(defaults[2], -1) {
-			if param[1] != "" && param[3] != "" {
-				return fmt.Errorf("%s could not parse sudoers Defaults", location)
-			}
-			negated := strings.Count(param[1], "!")%2 != 0
-			name, value := param[2], strings.Trim(param[4], `"`)
-			switch name {
-			case "syslog", "logfile":
-				if !negated && (param[3] != "=" || value == "") {
-					return fmt.Errorf("%s could not parse sudoers Defaults for %s", location, name)
-				}
-			case "log_allowed", "log_denied":
-				if param[3] != "" {
-					return fmt.Errorf("%s could not parse sudoers Defaults for %s", location, name)
-				}
-			}
-			if defaults[1] != "" {
-				switch name {
-				case "syslog", "logfile", "log_allowed", "log_denied":
-					if negated {
-						scopedDisables = append(scopedDisables, location+" (!"+name+")")
-					}
-				}
-				continue
-			}
-			switch name {
-			case "syslog":
-				if negated {
-					syslog = ""
-				} else if value != "" {
-					syslog = value
-				}
-			case "logfile":
-				if negated {
-					logfile = ""
-				} else if value != "" {
-					logfile = value
-				}
-			case "log_allowed":
-				allowed = !negated
-			case "log_denied":
-				denied = !negated
-			}
-		}
-		return nil
-	})
-	result := CheckResult{ID: id, Title: title, Category: "security", Severity: Medium,
+	result := CheckResult{ID: "security.sudo_logging_disabled", Title: "Sudo commands leave an audit trail",
+		Category: "security", Severity: Medium,
 		Remediation: "Review the Defaults entries that disable event logging, then validate the policy with visudo -c."}
-	if err != nil {
-		return unavailableResult(result, fmt.Sprintf("Could not verify sudo logging: %v.", err))
-	}
-	if len(scopedDisables) > 0 {
-		return unavailableResult(result, "Sudo logging depends on scoped Defaults at "+strings.Join(scopedDisables, ", ")+".")
+
+	res := adapter.Run("LC_ALL=C /usr/bin/sudo -V", 3*time.Second)
+	version, _, _ := strings.Cut(res.Stdout, "\n")
+	if res.ExitCode != 0 || !strings.HasPrefix(strings.TrimRight(version, " \t\r"), "Sudo version ") {
+		return unavailableResult(result, "sudo-rs or unknown sudo implementation: logging is not configured through classic Defaults")
 	}
 
-	destinations := []string{}
-	if syslog != "" {
-		destinations = append(destinations, "syslog facility "+syslog)
+	res = adapter.Run(`for tool in /usr/sbin/visudo /usr/bin/cvtsudoers; do
+  [ -e "$tool" ] || tool=$tool.ws
+  [ -x "$tool" ] || exit 127
+  printf '%s\n' "$tool"
+done`, time.Second)
+	tools := strings.Fields(res.Stdout)
+	if res.ExitCode != 0 || len(tools) != 2 ||
+		(tools[0] != "/usr/sbin/visudo" && tools[0] != "/usr/sbin/visudo.ws") ||
+		(tools[1] != "/usr/bin/cvtsudoers" && tools[1] != "/usr/bin/cvtsudoers.ws") {
+		return unavailableResult(result, "Classic sudo requires both visudo and cvtsudoers to verify logging.")
 	}
-	if logfile != "" {
-		destinations = append(destinations, "logfile "+logfile)
+
+	if res = adapter.Run("LC_ALL=C exec "+tools[0]+" -c", 3*time.Second); res.ExitCode != 0 {
+		return unavailableResult(result, "visudo -c could not validate the sudoers policy.")
 	}
-	reasons := []string{}
-	if len(destinations) == 0 {
-		reasons = append(reasons, "!syslog with no logfile")
+	res = adapter.Run("LC_ALL=C exec "+tools[1]+" -c /dev/null -i sudoers -f csv -d all -s aliases,privileges /etc/sudoers", 5*time.Second)
+	if res.ExitCode != 0 || res.Stderr != "" {
+		return unavailableResult(result, "cvtsudoers failed or reported a diagnostic while reading the sudoers policy.")
 	}
-	if !allowed {
-		reasons = append(reasons, "!log_allowed")
+
+	reader := csv.NewReader(strings.NewReader(res.Stdout))
+	reader.FieldsPerRecord = 5
+	rows, err := reader.ReadAll()
+	header := []string{"defaults_type", "binding", "name", "operator", "value"}
+	if err != nil || len(rows) == 0 || !slices.Equal(rows[0], header) {
+		return unavailableResult(result, "cvtsudoers returned malformed Defaults CSV.")
 	}
-	if !denied {
-		reasons = append(reasons, "!log_denied")
+
+	settings := map[string]string{
+		"syslog": "", "logfile": "", "log_allowed": "", "log_denied": "",
+		"syslog_goodpri": "", "syslog_badpri": "", "log_servers": "",
 	}
-	disabled := []string{}
-	if len(reasons) > 0 {
-		disabled = append(disabled, "Defaults: "+strings.Join(reasons, ", "))
+	for _, row := range rows[1:] {
+		scope, binding, name, value := row[0], row[1], row[2], row[4]
+		if _, logging := settings[name]; !logging {
+			continue
+		}
+		if scope != "defaults" {
+			return unavailableResult(result, fmt.Sprintf("Sudo logging depends on scoped Defaults for %s binding %q.", scope, binding))
+		}
+		settings[name] = value
 	}
-	result.Status = ternaryStatus(len(disabled) == 0)
-	result.Summary = ternary(len(disabled) == 0, "sudo logs commands to "+strings.Join(destinations, " and ")+".", "sudoers Defaults turn sudo logging off for: "+strings.Join(disabled, "; ")+".")
-	result.Evidence = map[string]any{"destinations": destinations, "disabled": disabled}
+
+	localOff := settings["syslog"] == "false" && (settings["logfile"] == "" || settings["logfile"] == "false")
+	if servers := settings["log_servers"]; localOff && servers != "" && servers != "false" {
+		return unavailableResult(result, "Local sudo logging destinations are disabled and the remote destination could not be verified.")
+	}
+
+	var disabled []string
+	if localOff {
+		disabled = append(disabled, "syslog and logfile")
+	}
+	for _, name := range []string{"log_allowed", "log_denied"} {
+		if settings[name] == "false" {
+			disabled = append(disabled, name)
+		}
+	}
+	for _, name := range []string{"syslog_goodpri", "syslog_badpri"} {
+		if value := strings.ToLower(settings[name]); value == "false" || value == "none" {
+			disabled = append(disabled, name)
+		}
+	}
+	if len(disabled) > 0 {
+		result.Status = Failed
+		result.Summary = "Classic sudo event logging is disabled by Defaults for " + strings.Join(disabled, ", ") + "."
+		result.Evidence = map[string]any{"disabled": disabled}
+		return result
+	}
+	result.Status = Passed
+	result.Summary = "Classic sudo event logging is configured"
 	return result
-}
-
-// Strip comments before deciding whether a physical line continues.
-func stripSudoersComment(line string) (string, bool) {
-	quoted := false
-	for i := 0; i < len(line); i++ {
-		switch line[i] {
-		case '\\':
-			if i == len(line)-1 {
-				return line, true
-			}
-			i++
-		case '"':
-			quoted = !quoted
-		case '#':
-			if quoted || (strings.TrimSpace(line[:i]) == "" && sudoersLegacyInclude.MatchString(line[i:])) ||
-				(sudoersUserID.MatchString(line[i:]) && sudoersUserScope.MatchString(line[:i])) {
-				continue
-			}
-			return line[:i], false
-		}
-	}
-	return line, false
-}
-
-// Walk includes before resuming the parent file, preserving source line numbers.
-func walkSudoers(adapter execx.Adapter, main string, visit func(location, line string) error) error {
-	run := func(command string) execx.Result {
-		return adapter.Run("if [ $(id -u) != 0 ] && sudo -n true >/dev/null 2>&1; then exec sudo -n "+command+"; fi; exec "+command, 3*time.Second)
-	}
-	var hostname string
-	var walk func(file, includedAt string, depth int) error
-	walk = func(file, includedAt string, depth int) error {
-		// sudoers limits nested includes to 128 files.
-		if depth > 128 {
-			return fmt.Errorf("%s exceeds the sudoers include nesting limit at %s", includedAt, file)
-		}
-		res := run("cat -- " + shellQuote(file))
-		if res.ExitCode != 0 {
-			return fmt.Errorf("%s: could not read %s with available privilege", includedAt, file)
-		}
-		lines := strings.Split(strings.TrimSuffix(res.Stdout, "\n"), "\n")
-		for i := 0; i < len(lines); i++ {
-			start := i + 1
-			line, continued := stripSudoersComment(lines[i])
-			for i+1 < len(lines) && continued {
-				i++
-				line, continued = stripSudoersComment(strings.TrimSuffix(line, "\\") + " " + lines[i])
-			}
-			line = strings.TrimSpace(line)
-			location := fmt.Sprintf("%s:%d", file, start)
-			directive, target := line, ""
-			if space := strings.IndexAny(line, " \t"); space >= 0 {
-				directive, target = line[:space], strings.TrimSpace(line[space+1:])
-			}
-			switch directive {
-			case "@include", "#include", "@includedir", "#includedir":
-				match := sudoersIncludePath.FindStringSubmatch(target)
-				if match == nil {
-					return fmt.Errorf("%s could not parse the sudoers include path", location)
-				}
-				target = sudoersPathEscape.ReplaceAllString(match[1]+match[2], "$1")
-				if target == "" {
-					return fmt.Errorf("%s has an empty sudoers include path", location)
-				}
-				if strings.Contains(target, "%h") {
-					if hostname == "" {
-						res := run("hostname -s")
-						hostname = strings.TrimSpace(res.Stdout)
-						if res.ExitCode != 0 || hostname == "" {
-							return fmt.Errorf("%s could not resolve the hostname in %s", location, target)
-						}
-					}
-					target = strings.ReplaceAll(target, "%h", strings.ReplaceAll(hostname, "/", "_"))
-				}
-				if !strings.HasPrefix(target, "/") {
-					target = file[:strings.LastIndexByte(file, '/')+1] + target
-				}
-				if strings.HasSuffix(directive, "dir") {
-					dir := strings.TrimRight(target, "/") + "/"
-					res := run("find -L " + shellQuote(dir+".") + " -mindepth 1 -maxdepth 1 -type f -printf '%f\\0'")
-					if res.ExitCode != 0 {
-						return fmt.Errorf("%s could not read include directory %s", location, target)
-					}
-					files := strings.Split(strings.TrimSuffix(res.Stdout, "\x00"), "\x00")
-					sort.Strings(files)
-					for _, name := range files {
-						if name == "" || strings.Contains(name, ".") || strings.HasSuffix(name, "~") {
-							continue
-						}
-						if err := walk(dir+name, location, depth+1); err != nil {
-							return err
-						}
-					}
-				} else if err := walk(target, location, depth+1); err != nil {
-					return err
-				}
-			default:
-				if err := visit(location, line); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	return walk(main, "sudoers policy", 0)
 }
 
 func checkFailedSystemdUnits(adapter execx.Adapter) CheckResult {
