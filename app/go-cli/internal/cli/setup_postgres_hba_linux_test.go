@@ -27,8 +27,8 @@ docker() {
 }
 ` + body
 	const confBefore = "port = 5432\n#password_encryption = 'md5'\n#listen_addresses = 'localhost'\n"
-	const tenantHBA = "# Existing tenant policy\r\n\n" +
-		"local\tall\tpostgres\tpeer\n" +
+	const header = "# Existing tenant policy\r\n\n"
+	const tenantHBA = "local\tall\tpostgres\tpeer\n" +
 		"hostssl accounts erin 172.18.0.12/32 scram-sha-256 # keep this comment\n" +
 		"host all all ::1/128 scram-sha-256\n" +
 		"host accounts blocked all reject\n"
@@ -37,18 +37,21 @@ docker() {
 		"host all all 127.0.0.1/32 scram-sha-256\n" +
 		"host all all 172.18.0.0/16 scram-sha-256\n" +
 		"# END SHUTTLE MANAGED POSTGRESQL ACCESS\n"
+	const catchAll = "host all all all reject\n"
 	for _, tc := range []struct {
 		name     string
 		existing string
+		want     string
 		refusal  string
 	}{
-		{"compatible tenant rules", tenantHBA, ""},
-		{"replace the previous managed block", strings.Replace(managedHBA, "172.18.0.0/16", "172.19.0.0/16", 1) + tenantHBA, ""},
-		{"no trailing newline", strings.TrimSuffix(tenantHBA, "\n"), ""},
-		{"weaker authentication", tenantHBA + "host all all 172.18.0.0/16 trust\n", "requires scram-sha-256"},
-		{"outside private subnets", tenantHBA + "host all all 0.0.0.0/0 scram-sha-256\n", "outside Shuttle's private networks"},
-		{"unverified include", tenantHBA + "include_dir conf.d\n", "cannot verify"},
-		{"unterminated block", tenantHBA + "# BEGIN SHUTTLE MANAGED POSTGRESQL ACCESS\n", "unterminated Shuttle managed HBA block"},
+		{"compatible tenant rules", header + tenantHBA, header + managedHBA + tenantHBA, ""},
+		{"replace the block before a catch-all reject", header + strings.Replace(managedHBA, "172.18.0.0/16", "172.19.0.0/16", 1) + catchAll, header + managedHBA + catchAll, ""},
+		{"insert the block before a catch-all reject", header + catchAll, header + managedHBA + catchAll, ""},
+		{"no trailing newline", strings.TrimSuffix(header+tenantHBA, "\n"), header + managedHBA + strings.TrimSuffix(tenantHBA, "\n"), ""},
+		{"weaker authentication", tenantHBA + "host all all 172.18.0.0/16 trust\n", "", "requires scram-sha-256"},
+		{"outside private subnets", tenantHBA + "host all all 0.0.0.0/0 scram-sha-256\n", "", "outside Shuttle's private networks"},
+		{"unverified include", tenantHBA + "include_dir conf.d\n", "", "cannot verify"},
+		{"unterminated block", tenantHBA + "# BEGIN SHUTTLE MANAGED POSTGRESQL ACCESS\n", "", "unterminated Shuttle managed HBA block"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -81,8 +84,8 @@ docker() {
 				if out, err := run(); err != nil {
 					t.Fatalf("configure PostgreSQL: %v: %s", err, out)
 				}
-				if got := read(hba); got != tenantHBA+managedHBA {
-					t.Fatalf("expected the original HBA followed by one Shuttle block, got:\n%s", got)
+				if got := read(hba); got != tc.want {
+					t.Fatalf("unexpected HBA rule order:\ngot:\n%s\nwant:\n%s", got, tc.want)
 				}
 			}
 			info, err := os.Stat(hba)

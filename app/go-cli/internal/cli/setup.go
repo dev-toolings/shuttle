@@ -1883,8 +1883,7 @@ fi
 	body := preamble + head + `gateway=$(docker network inspect docker_gwbridge --format '{{(index .IPAM.Config 0).Gateway}}')
 subnet=$(docker network inspect docker_gwbridge --format '{{(index .IPAM.Config 0).Subnet}}')
 test -n "$gateway" && test -n "$subnet"
-# Keep existing rule precedence. An earlier TCP rule can bypass Shuttle's
-# private SCRAM rules, so refuse any rule whose safety cannot be established.
+# Validate the existing TCP rules before writing Shuttle's private SCRAM rules.
 # Python 3 is already installed by the base stage's firewall packages.
 python3 - "$hba" "$subnet" <<'SHUTTLE_HBA'
 import ipaddress
@@ -1903,14 +1902,16 @@ begin = b"# BEGIN SHUTTLE MANAGED POSTGRESQL ACCESS"
 end = b"# END SHUTTLE MANAGED POSTGRESQL ACCESS"
 original = path.read_bytes()
 unmanaged = []
-seen_block = in_block = False
+block_at = first_rule = None
+in_block = False
 for number, raw in enumerate(original.splitlines(keepends=True), 1):
     line = raw.rstrip(b"\r\n")
     location = f"{path}:{number}"
     if line == begin:
-        if seen_block:
+        if block_at is not None:
             sys.exit(f"{location}: duplicate Shuttle managed HBA block; refusing PostgreSQL setup")
-        seen_block = in_block = True
+        block_at = len(unmanaged)
+        in_block = True
         continue
     if line == end:
         if not in_block:
@@ -1919,9 +1920,11 @@ for number, raw in enumerate(original.splitlines(keepends=True), 1):
         continue
     if in_block:
         continue
-    unmanaged.append(raw)
     rule = line.partition(b"#")[0]
     fields = rule.split()
+    if fields and first_rule is None:
+        first_rule = len(unmanaged)
+    unmanaged.append(raw)
     if line.endswith(b"\\") or raw.endswith(b"\r"):
         sys.exit(f"{location}: cannot verify a continued or CR-terminated HBA line; refusing PostgreSQL setup")
     if not fields or fields[0] == b"local":
@@ -1945,12 +1948,16 @@ for number, raw in enumerate(original.splitlines(keepends=True), 1):
 if in_block:
     sys.exit(f"{path}: unterminated Shuttle managed HBA block; refusing PostgreSQL setup")
 
-unmanaged = b"".join(unmanaged)
-if unmanaged and not unmanaged.endswith(b"\n"):
-    unmanaged += b"\n"
+# PostgreSQL uses the first matching rule. Replace the managed block in
+# place, or put a new block before the first active rule.
+if block_at is None:
+    block_at = len(unmanaged) if first_rule is None else first_rule
+before = b"".join(unmanaged[:block_at])
+if before and not before.endswith(b"\n"):
+    before += b"\n"
 block = b"\n".join((begin, b"local all postgres peer", b"host all all 127.0.0.1/32 scram-sha-256",
                    f"host all all {subnet} scram-sha-256".encode("ascii"), end, b""))
-updated = unmanaged + block
+updated = before + block + b"".join(unmanaged[block_at:])
 if updated != original:
     info = path.stat()
     with tempfile.TemporaryDirectory(prefix=".shuttle-hba-", dir=path.parent) as temp:
