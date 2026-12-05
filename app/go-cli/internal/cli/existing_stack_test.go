@@ -1063,13 +1063,18 @@ func TestExistingStackVerifiesLatestJobTasks(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, state string
 		total, polls      int
+		restartPolicy     string
+		retry, terminal   bool
 		wrongDigest       bool
 		wantErr           string
 	}{
 		{name: "replicated job waits for all slots", mode: "replicated job", state: "complete", total: 2, polls: 2},
 		{name: "global job completes", mode: "global job", state: "complete", total: 1, polls: 1},
-		{name: "failed task aborts", mode: "replicated-job", state: "failed", total: 2, polls: 1, wantErr: "task current is failed"},
-		{name: "rejected task aborts", mode: "global-job", state: "rejected", total: 1, polls: 1, wantErr: "task current is rejected"},
+		{name: "failed observed, then retry completes", mode: "replicated-job", state: "complete", total: 1, polls: 2, restartPolicy: `{"Condition":"on-failure","MaxAttempts":1}`, retry: true},
+		{name: "failed task aborts without retries", mode: "replicated-job", state: "failed", total: 2, polls: 1, restartPolicy: `{"Condition":"none"}`, terminal: true, wantErr: "task current is failed"},
+		{name: "rejected task aborts after exhausting retries", mode: "global-job", state: "rejected", total: 1, polls: 1, restartPolicy: `{"Condition":"any","MaxAttempts":1}`, terminal: true, wantErr: "task current is rejected"},
+		{name: "unlimited retries wait for deadline", mode: "global-job", state: "rejected", total: 1, polls: 3, restartPolicy: `{"Condition":"any","MaxAttempts":0}`, wantErr: "0 of 1 job tasks complete"},
+		{name: "restart window waits for deadline", mode: "global-job", state: "rejected", total: 1, polls: 3, restartPolicy: `{"Condition":"any","MaxAttempts":1,"Window":1000000000}`, wantErr: "0 of 1 job tasks complete"},
 		{name: "prior run cannot count", mode: "replicated job", total: 2, polls: 3, wantErr: "0 of 2 job tasks complete"},
 		{name: "wrong task digest cannot count", mode: "global job", state: "complete", total: 1, polls: 3, wrongDigest: true, wantErr: "task current has a different image digest"},
 	} {
@@ -1080,8 +1085,7 @@ func TestExistingStackVerifiesLatestJobTasks(t *testing.T) {
 				want := repo + "@sha256:" + strings.Repeat("a", 64)
 				other := repo + "@sha256:" + strings.Repeat("b", 64)
 				services := []string{"migration"}
-				terminal := tc.state == "failed" || tc.state == "rejected"
-				if terminal {
+				if tc.terminal {
 					services = []string{"web", "migration"}
 				}
 				plan := buildPlan{Builds: []plannedBuild{{Service: "web", Image: repo + ":release", Services: services}}}
@@ -1094,6 +1098,10 @@ func TestExistingStackVerifiesLatestJobTasks(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
 				defer cancel()
 				remote := existingRetentionRemote{t: t, cfg: cfg, live: want}
+				restartPolicy := tc.restartPolicy
+				if restartPolicy == "" {
+					restartPolicy = "null"
+				}
 				replicatedJob := "null"
 				slot := 0
 				if strings.HasPrefix(tc.mode, "replicated") {
@@ -1111,20 +1119,24 @@ func TestExistingStackVerifiesLatestJobTasks(t *testing.T) {
 					case cfg.docker("service", "ls", "--filter", "label=com.docker.stack.namespace=platform", "--format", rootServiceRosterFormat):
 						poll++
 						roster := fmt.Sprintf("%s\t%s\t0/0 (0/%d completed)", name, tc.mode, tc.total)
-						if terminal {
+						if tc.terminal {
 							roster += "\nplatform_web\treplicated\t0/1"
 						}
 						return roster, nil
 					case cfg.docker("service", "inspect", "--format", "{{.Spec.TaskTemplate.ContainerSpec.Image}}", "platform_web"):
 						return other, nil
 					case cfg.docker("service", "inspect", "--format", existingStackJobFormat, name):
-						return fmt.Sprintf(`{"Image":%q,"Iteration":2,"ReplicatedJob":%s}`, want, replicatedJob), nil
+						return fmt.Sprintf(`{"Image":%q,"Iteration":2,"ReplicatedJob":%s,"RestartPolicy":%s}`, want, replicatedJob, restartPolicy), nil
 					case cfg.docker("service", "ps", "--no-trunc", "-q", name):
 						ids = []string{"prior"}
 						tasks = []string{task("prior", "complete", want, slot, 1, 1)}
 						if tc.state != "" {
-							ids = append(ids, "current", "retry")
-							tasks = append(tasks, task("current", tc.state, ref, slot, 2, 3), task("retry", "failed", want, slot, 2, 2))
+							if !tc.retry || poll >= 2 {
+								ids = append(ids, "current")
+								tasks = append(tasks, task("current", tc.state, ref, slot, 2, 3))
+							}
+							ids = append(ids, "initial")
+							tasks = append(tasks, task("initial", "failed", want, slot, 2, 2))
 						}
 						if tc.total == 2 && tc.state == "complete" && poll >= 2 {
 							ids = append(ids, "second")
@@ -1146,7 +1158,7 @@ func TestExistingStackVerifiesLatestJobTasks(t *testing.T) {
 						t.Fatalf("polls = %d, cleanup = %t, error = %v; want convergence on poll %d", poll, cleanup, err, tc.polls)
 					}
 				} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) || poll != tc.polls ||
-					errors.Is(err, context.DeadlineExceeded) == terminal {
+					errors.Is(err, errExistingStackJobFailed) != tc.terminal || errors.Is(err, context.DeadlineExceeded) == tc.terminal {
 					t.Fatalf("polls = %d, error = %v; want %q after %d polls", poll, err, tc.wantErr, tc.polls)
 				}
 			})

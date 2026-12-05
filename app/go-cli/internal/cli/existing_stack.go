@@ -573,7 +573,7 @@ func checkExistingStackService(cfg *existingStackConfig, name, digest string, de
 	return nil
 }
 
-const existingStackJobFormat = `{"Image":{{json .Spec.TaskTemplate.ContainerSpec.Image}},"Iteration":{{if .JobStatus}}{{.JobStatus.JobIteration.Index}}{{else}}null{{end}},"ReplicatedJob":{{json .Spec.Mode.ReplicatedJob}}}`
+const existingStackJobFormat = `{"Image":{{json .Spec.TaskTemplate.ContainerSpec.Image}},"Iteration":{{if .JobStatus}}{{.JobStatus.JobIteration.Index}}{{else}}null{{end}},"ReplicatedJob":{{json .Spec.Mode.ReplicatedJob}},"RestartPolicy":{{json .Spec.TaskTemplate.RestartPolicy}}}`
 
 func checkExistingStackJob(cfg *existingStackConfig, name, digest string, replicated bool, run existingRemoteRun) error {
 	body, err := run(cfg.docker("service", "inspect", "--format", existingStackJobFormat, name))
@@ -584,6 +584,11 @@ func checkExistingStackJob(cfg *existingStackConfig, name, digest string, replic
 		Image         string
 		Iteration     *uint64
 		ReplicatedJob *struct{ TotalCompletions *uint64 }
+		RestartPolicy struct {
+			Condition   string
+			MaxAttempts uint64
+			Window      time.Duration
+		}
 	}
 	if err := json.Unmarshal([]byte(body), &job); err != nil {
 		return fmt.Errorf("decode job %s: %w", name, err)
@@ -608,7 +613,11 @@ func checkExistingStackJob(cfg *existingStackConfig, name, digest string, replic
 	}
 	// A repeated job can use the same digest. Only the current iteration and
 	// its newest attempt per replica slot or node can establish completion.
-	latest := map[string]existingStackTask{}
+	type jobAttempts struct {
+		latest  existingStackTask
+		retries uint64
+	}
+	attemptsBySlot := map[string]jobAttempts{}
 	for _, task := range tasks {
 		if task.JobIteration == nil || task.JobIteration.Index != *job.Iteration {
 			continue
@@ -617,14 +626,23 @@ func checkExistingStackJob(cfg *existingStackConfig, name, digest string, replic
 		if replicated {
 			key = strconv.Itoa(task.Slot)
 		}
-		if previous, ok := latest[key]; !ok || task.CreatedAt.After(previous.CreatedAt) {
-			latest[key] = task
+		attempts, found := attemptsBySlot[key]
+		if found {
+			attempts.retries++ // MaxAttempts limits restarts after the initial task.
 		}
+		if !found || task.CreatedAt.After(attempts.latest.CreatedAt) {
+			attempts.latest = task
+		}
+		attemptsBySlot[key] = attempts
 	}
+	policy := job.RestartPolicy
 	var mismatch error
 	var completed uint64
-	for _, task := range latest {
-		if task.Status.State == "failed" || task.Status.State == "rejected" {
+	for _, attempts := range attemptsBySlot {
+		task := attempts.latest
+		// With a restart window, the total history cannot establish exhaustion.
+		exhausted := policy.Window == 0 && policy.MaxAttempts > 0 && attempts.retries >= policy.MaxAttempts
+		if (task.Status.State == "failed" || task.Status.State == "rejected") && (policy.Condition == "none" || exhausted) {
 			return fmt.Errorf("%w: service %s task %s is %s", errExistingStackJobFailed, name, task.ID, task.Status.State)
 		}
 		if rootImageDigest(task.Spec.ContainerSpec.Image) != digest {
@@ -637,7 +655,7 @@ func checkExistingStackJob(cfg *existingStackConfig, name, digest string, replic
 	if mismatch != nil {
 		return mismatch
 	}
-	if completed != desired || completed != uint64(len(latest)) {
+	if completed != desired || completed != uint64(len(attemptsBySlot)) {
 		return fmt.Errorf("service %s has %d of %d job tasks complete", name, completed, desired)
 	}
 	return nil
