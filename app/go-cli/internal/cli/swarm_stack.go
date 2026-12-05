@@ -93,7 +93,12 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 	// now cut the session while the helper is still working, report a failed
 	// promotion for a deploy that succeeded, and leave the helper holding the
 	// application's executor lock for the retry to queue behind.
-	client.SetOperationTimeout(rootHelperOperationTimeout(cfg.Deploy.PromotionSLOSeconds))
+	timeout := rootHelperOperationTimeout(cfg.Deploy.PromotionSLOSeconds)
+	if hook := cfg.Deploy.PreDeploy; hook != nil {
+		// stack-apply now owns the preparation and migration waits as well.
+		timeout += 5*time.Minute + time.Duration(hook.TimeoutSeconds)*time.Second + 30*time.Second
+	}
+	client.SetOperationTimeout(timeout)
 	// The signing identity is loaded before the stack is generated, not after,
 	// because the host backend cannot name the secret objects its stack mounts
 	// until the helper has told it which version of each value the VPS holds —
@@ -193,6 +198,9 @@ func applySwarmPromotion(cfg *config.Config, operation *remoteOperation, apply f
 	}
 	result := apply()
 	if result.Code != 0 {
+		if operation != nil && cfg.Deploy.PreDeploy != nil {
+			operation.knownOutcomeReason, operation.knownOutcome = knownRunOutcomeReason(result.Stderr)
+		}
 		return stackPromotionError(result.Stderr)
 	}
 	if operation != nil {

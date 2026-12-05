@@ -161,12 +161,17 @@ func (o *remoteOperation) finish(operationErr *error) {
 		// Only a failed deploy is refused. A deploy that ends without error and
 		// without a promotion attempt (nothing to promote) must still finish:
 		// refusing it would record a success as a failure.
-		if *operationErr != nil && !containsRecoveryHint(*operationErr) && writersClosed && !o.cleanupFailed && !o.secretsPhaseAttempted && (!o.promotionAttempted || o.refusedBeforeMutation) {
+		noMutation := !o.secretsPhaseAttempted && (!o.promotionAttempted || o.refusedBeforeMutation)
+		failedBeforeConvergence := o.knownOutcome && promotion == "attempted-unverified"
+		if *operationErr != nil && !containsRecoveryHint(*operationErr) && writersClosed && !o.cleanupFailed && (noMutation || failedBeforeConvergence) {
 			reason := cleanRootRefusalReason(o.refusalReason)
 			if reason == "" {
 				reason = "client failed before promotion"
 			}
 			result := rootRefusalControlPrefix + reason
+			if failedBeforeConvergence {
+				result = "deploy failed before convergence: " + cleanRootKnownOutcomeReason(o.knownOutcomeReason)
+			}
 			if err := remoteOperationControl(o, "operation-refuse", result); err == nil {
 				return
 			} else {

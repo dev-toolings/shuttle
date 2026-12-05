@@ -99,6 +99,13 @@ and the narrow failed-before-replacement `helper-update` case below.
 | `destroy` | Complete the operator-signed destroy by rerunning the idempotent stack removal from its root-only cleanup journal. The confirmed plan binds the remaining owned services, networks, containers, volumes, application state directory, Caddy route and journal. Recovery keeps cleanup pending through credential removal and the Caddy reload, even after application state or the route has been removed. If no resource or cleanup journal remains, release the operation without another mutation. |
 | `helper-update` | Verification only when the reservation failed before helper replacement. Apply confirms the dry-run digest and writes the journal `recovered` transition. No helper rewrite, no writer mutation, no registry/stack/Caddy repair. |
 
+For a deployment with a pre-deploy hook, a completed `stack-prepare` phase
+records that the application networks and native database were provisioned.
+A subsequent deployment reuses the networks owned by the stack and the
+PostgreSQL objects in the ownership ledger. A known preparation or hook
+failure before any release manifest was written can close as failed after the
+deploy writers stop. An interrupted or uncertain outcome requires recovery.
+
 Refusals:
 
 - `reboot` -> use `operations reboot --resume`

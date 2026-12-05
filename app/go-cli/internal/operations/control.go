@@ -7,6 +7,9 @@ import (
 	"time"
 )
 
+// StackPreparationPhase records prerequisite provisioning inside stack-apply.
+const StackPreparationPhase = "stack-prepare"
+
 // Root returns the journal directory for stores sharing this coordinator's
 // flock. It does not create or inspect any filesystem entry.
 func (c *Coordinator) Root() string { return c.root }
@@ -148,6 +151,10 @@ func (c *Coordinator) ControlWithLockedCompletion(ctx context.Context, request P
 				return errors.New("a known failed operation permits only a phase-less client renew")
 			}
 		}
+		knownDeployFailure := deployPreparationFailurePhasesValid(record)
+		if action == "finish" && knownDeployFailure {
+			return errors.New("operation finish cannot complete a deploy that failed before convergence")
+		}
 		record.UpdatedAt = now.Format(time.RFC3339Nano)
 		if action == "refuse" {
 			switch record.Kind {
@@ -166,8 +173,8 @@ func (c *Coordinator) ControlWithLockedCompletion(ctx context.Context, request P
 					return errors.New("destroy refusal requires a settled helper outcome")
 				}
 			case "deploy":
-				if !DeployRefusalPhasesValid(record) {
-					return errors.New("operation refuse requires a deploy with only completed no-mutation phases")
+				if !DeployRefusalPhasesValid(record) && !knownDeployFailure {
+					return errors.New("operation refuse requires a deploy with only completed no-mutation phases or a settled failure before convergence")
 				}
 			default:
 				return fmt.Errorf("operation refuse is not valid for kind %s", record.Kind)
@@ -261,6 +268,41 @@ func DeployRefusalPhasesValid(record Record) bool {
 		}
 	}
 	return writers > 0
+}
+
+// deployPreparationFailurePhasesValid proves that a failed preparation or
+// hook finished before any release manifest was written. Completed secret and
+// preparation phases leave owned resources that the next deploy can reuse.
+func deployPreparationFailurePhasesValid(record Record) bool {
+	phases := record.Phases
+	if record.Kind != "deploy" || record.CurrentManifestSHA256 != "" || len(phases) < 4 {
+		return false
+	}
+	succeeded := func(phase Phase) bool {
+		return phase.EndedAt != "" && phase.Error == "" && !phase.Known
+	}
+	failed, promotion, cleanup := phases[len(phases)-3], phases[len(phases)-2], phases[len(phases)-1]
+	if failed.EndedAt == "" || failed.Error == "" || !failed.Known ||
+		!succeeded(promotion) || promotion.Name != "client-promotion" || promotion.Result != "attempted-unverified" ||
+		!succeeded(cleanup) || cleanup.Name != "client-cleanup" || cleanup.Result != "completed" {
+		return false
+	}
+	writers, prepared := false, false
+	for _, phase := range phases[:len(phases)-3] {
+		if !succeeded(phase) {
+			return false
+		}
+		switch phase.Name {
+		case "writers-initialize":
+			writers = true
+		case "stack-reclaim", "secrets-apply", "secrets-host", "secrets-hashvault":
+		case StackPreparationPhase:
+			prepared = true
+		default:
+			return false
+		}
+	}
+	return writers && (failed.Name == StackPreparationPhase || (failed.Name == "stack-apply" && prepared))
 }
 
 // A destroy may fail before mutation or finish while keeping databases after a
