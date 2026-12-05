@@ -374,7 +374,9 @@ func TestAdoptionUpdatesValidRetentionWithoutOverwritingForeignFiles(t *testing.
 	if err := os.Mkdir(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{"install": "#!/bin/sh\nlast=\nfor arg do last=$arg; done\ncase \"$1\" in -d) mkdir -p \"$last\" ;; *) cp /dev/null \"$last\" ;; esac\n", "chown": "#!/bin/sh\nexit 0\n", "chmod": "#!/bin/sh\nexit 0\n"} {
+	for name, body := range map[string]string{"install": "#!/bin/sh\nlast=\nfor arg do last=$arg; done\ncase \"$1\" in -d) mkdir -p \"$last\" ;; *) cp /dev/null \"$last\" ;; esac\n", "chown": "#!/bin/sh\nexit 0\n", "chmod": "#!/bin/sh\nexit 0\n",
+		// The host script uses GNU `mv -T`; BSD mv on macOS runners lacks it.
+		"mv": "#!/bin/sh\n[ \"$1\" = -fT ] && { shift; set -- -f \"$@\"; }\nexec /bin/mv \"$@\"\n"} {
 		if err := os.WriteFile(bin+"/"+name, []byte(body), 0700); err != nil {
 			t.Fatal(err)
 		}
