@@ -9,44 +9,50 @@ import (
 	"strings"
 	"time"
 
+	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 )
 
+var rootReadyProbeTask = func(probe *rootplan.ReadyProbeOperation) error {
+	filter := fmt.Sprintf("label=com.docker.swarm.service.name=%s_%s", probe.App, probe.Service)
+	listed, err := exec.Command("/usr/bin/docker", "ps", "-q", "--filter", filter).Output()
+	if err != nil {
+		return fmt.Errorf("ready probe could not list %s_%s", probe.App, probe.Service)
+	}
+	id := strings.TrimSpace(string(listed))
+	if index := strings.IndexByte(id, '\n'); index >= 0 {
+		id = id[:index]
+	}
+	if id == "" {
+		return fmt.Errorf("ready probe found no running task for %s_%s", probe.App, probe.Service)
+	}
+	// The overlay address is not routed on the host. Ask the task itself.
+	deadline := time.Now().Add(30 * time.Second)
+	var last error
+	for {
+		target := fmt.Sprintf("http://127.0.0.1:%d%s", probe.Port, probe.Path)
+		host := probe.App + "_" + probe.Service
+		command := exec.Command("/usr/bin/docker", "exec", id, "sh", "-c", "if command -v curl >/dev/null 2>&1; then curl -fsS -m 3 -o /dev/null -H \"Host: $2\" \"$1\"; else wget -q -O /dev/null -T 3 --header=\"Host: $2\" \"$1\"; fi", "sh", target, host)
+		if err := command.Run(); err == nil {
+			return nil
+		} else {
+			last = err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("ready probe %s on %s_%s failed: %v", probe.Path, probe.App, probe.Service, last)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 func applyRootReadyProbe(plan rootplan.Plan) error {
 	return withCoordinatedRootOperation(plan, false, func() error {
-		if err := verifyRootOperationIdentity(plan); err != nil {
+		if err := rootCoordinatedIdentityVerifier(plan); err != nil {
 			return err
 		}
-		probe := plan.ReadyProbe
-		filter := fmt.Sprintf("label=com.docker.swarm.service.name=%s_%s", probe.App, probe.Service)
-		listed, err := exec.Command("/usr/bin/docker", "ps", "-q", "--filter", filter).Output()
-		if err != nil {
-			return fmt.Errorf("ready probe could not list %s_%s", probe.App, probe.Service)
-		}
-		id := strings.TrimSpace(string(listed))
-		if index := strings.IndexByte(id, '\n'); index >= 0 {
-			id = id[:index]
-		}
-		if id == "" {
-			return fmt.Errorf("ready probe found no running task for %s_%s", probe.App, probe.Service)
-		}
-		// The overlay address is not routed on the host. Ask the task itself.
-		deadline := time.Now().Add(30 * time.Second)
-		var last error
-		for {
-			target := fmt.Sprintf("http://127.0.0.1:%d%s", probe.Port, probe.Path)
-			host := probe.App + "_" + probe.Service
-			command := exec.Command("/usr/bin/docker", "exec", id, "sh", "-c", "if command -v curl >/dev/null 2>&1; then curl -fsS -m 3 -o /dev/null -H \"Host: $2\" \"$1\"; else wget -q -O /dev/null -T 3 --header=\"Host: $2\" \"$1\"; fi", "sh", target, host)
-			if err := command.Run(); err == nil {
-				return nil
-			} else {
-				last = err
-			}
-			if time.Now().After(deadline) {
-				return fmt.Errorf("ready probe %s on %s_%s failed: %v", probe.Path, probe.App, probe.Service, last)
-			}
-			time.Sleep(time.Second)
-		}
+		// The probe observes the promoted task. Its failure leaves the deploy
+		// eligible for stack-rollback under the same reservation.
+		return coord.KnownOutcome(rootReadyProbeTask(plan.ReadyProbe))
 	})
 }
 

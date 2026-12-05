@@ -13,6 +13,7 @@ import (
 
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 	"gopkg.in/yaml.v3"
 )
 
@@ -170,6 +171,18 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 	if err != nil {
 		return "", err
 	}
+	err = applySwarmPromotion(cfg, operation, func() ssh.Result {
+		return client.RunWithStdin("sudo -n /usr/local/libexec/shuttle-root apply", envelope)
+	}, func() error {
+		return runReadyProbe(cfg, client, identity, privateKey, operationID)
+	}, outcomeOut...)
+	if err != nil {
+		return "", err
+	}
+	return stack, nil
+}
+
+func applySwarmPromotion(cfg *config.Config, operation *remoteOperation, apply func() ssh.Result, ready func() error, outcomeOut ...*promotionOutcome) error {
 	// Marked here, right before the signed plan leaves the client, and not
 	// earlier: a failure while loading the identity, rendering, validating or
 	// signing the stack never reached the helper and must still end through
@@ -177,18 +190,21 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 	if operation != nil {
 		operation.promotionAttempted = true
 	}
-	result := client.RunWithStdin("sudo -n /usr/local/libexec/shuttle-root apply", envelope)
+	result := apply()
 	if result.Code != 0 {
-		return "", stackPromotionError(result.Stderr)
+		return stackPromotionError(result.Stderr)
+	}
+	if operation != nil {
+		operation.promotion = "applied-unverified"
 	}
 	if len(outcomeOut) > 0 && outcomeOut[0] != nil {
 		*outcomeOut[0] = promotionOutcomeFromPromoteResponse(result.Stdout)
 	}
 	reportRootHelperWarnings(result.Stderr)
-	if err := runReadyProbe(cfg, client, identity, privateKey, operationID); err != nil {
-		return "", err
+	if err := ready(); err != nil {
+		return fmt.Errorf("%w, %s", err, submitRecoveryRollbackWithinOperation(cfg, operation))
 	}
-	return stack, nil
+	return nil
 }
 
 // stackPromoteResponse is what the helper prints on stdout after a successful

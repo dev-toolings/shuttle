@@ -577,7 +577,6 @@ func deploySwarm(cfg *config.Config, skipBuild bool, dryRun bool, memoryPolicy m
 		}
 		return err
 	}
-	operation.promotion = "applied-unverified"
 	// Before the origin proof, deliberately. Both post-promotion gates below
 	// are satisfied by the release that was already serving. The previous one
 	// answers the health path with the same headers, so a promotion that
@@ -659,8 +658,10 @@ func submitRecoveryRollback(cfg *config.Config) string {
 	return submitRecoveryRollbackWithinOperation(cfg, nil)
 }
 
+var recoveryRollbackStack = rollbackStackWithinOperation
+
 func submitRecoveryRollbackWithinOperation(cfg *config.Config, operation *remoteOperation) string {
-	if err := rollbackStackWithinOperation(cfg, false, operation); err != nil {
+	if err := recoveryRollbackStack(cfg, false, operation); err != nil {
 		return fmt.Sprintf("and the rollback to the previous release FAILED (%v); check `shuttle status` before anything else", err)
 	}
 	if operation != nil {
