@@ -472,11 +472,16 @@ func existingStackManifest(mapping, digests map[string]string) (string, error) {
 	return body.String(), nil
 }
 
+var errExistingStackJobFailed = errors.New("Swarm job failed")
+
 func completeExistingStackRelease(ctx context.Context, cfg *existingStackConfig, plan buildPlan, digests map[string]string, run func(context.Context, string) (string, error)) error {
 	probe := func(command string) (string, error) { return run(ctx, command) }
 	lastErr := errors.New("no service state confirmed")
 	for ctx.Err() == nil {
 		err := checkExistingStackTasks(cfg, plan, digests, probe)
+		if errors.Is(err, errExistingStackJobFailed) {
+			return err
+		}
 		if ctx.Err() != nil {
 			break
 		}
@@ -501,20 +506,37 @@ func checkExistingStackTasks(cfg *existingStackConfig, plan buildPlan, digests m
 		return err
 	}
 	roster := parseRootServiceRoster(body)
+	var pending error
 	for _, build := range plan.Builds {
 		digest := rootImageDigest(digests[build.Service])
 		for _, service := range build.Services {
 			name := cfg.Stack + "_" + service
 			entry := roster[name]
-			if !entry.Counted {
-				return fmt.Errorf("service %s has no verifiable replica count", name)
+			mode := strings.ReplaceAll(entry.Mode, " ", "-")
+			var err error
+			switch mode {
+			case "replicated-job", "global-job":
+				err = checkExistingStackJob(cfg, name, digest, mode == "replicated-job", run)
+			default:
+				// Keep looking for terminal job failures while a service is pending.
+				if pending != nil {
+					continue
+				}
+				if !entry.Counted {
+					err = fmt.Errorf("service %s has no verifiable replica count", name)
+				} else {
+					err = checkExistingStackService(cfg, name, digest, entry.Desired, run)
+				}
 			}
-			if err := checkExistingStackService(cfg, name, digest, entry.Desired, run); err != nil {
+			if errors.Is(err, errExistingStackJobFailed) {
 				return err
+			}
+			if pending == nil {
+				pending = err
 			}
 		}
 	}
-	return nil
+	return pending
 }
 
 func checkExistingStackService(cfg *existingStackConfig, name, digest string, desired int, run existingRemoteRun) error {
@@ -525,30 +547,9 @@ func checkExistingStackService(cfg *existingStackConfig, name, digest string, de
 	if digest == "" || rootImageDigest(spec) != digest {
 		return fmt.Errorf("service %s has a different image in its desired spec", name)
 	}
-	listed, err := run(cfg.docker("service", "ps", "--no-trunc", "-q", name))
+	tasks, err := inspectExistingStackTasks(cfg, name, run)
 	if err != nil {
-		return fmt.Errorf("list tasks for service %s: %w", name, err)
-	}
-	ids := strings.Fields(listed)
-	var tasks []struct {
-		ID           string
-		DesiredState string
-		Status       struct{ State string }
-		Spec         struct{ ContainerSpec struct{ Image string } }
-	}
-	if len(ids) > 0 {
-		// service ps can omit the digest from tag-and-digest references.
-		// Inspect the task specs and states for exact digest evidence.
-		body, err := run(cfg.docker(append([]string{"inspect", "--type", "task"}, ids...)...))
-		if err != nil {
-			return fmt.Errorf("inspect tasks for service %s: %w", name, err)
-		}
-		if err := json.Unmarshal([]byte(body), &tasks); err != nil {
-			return fmt.Errorf("decode tasks for service %s: %w", name, err)
-		}
-		if len(tasks) != len(ids) {
-			return fmt.Errorf("service %s has an incomplete task inspection", name)
-		}
+		return err
 	}
 	running := 0
 	for _, task := range tasks {
@@ -570,4 +571,110 @@ func checkExistingStackService(cfg *existingStackConfig, name, digest string, de
 		return fmt.Errorf("service %s has %d of %d matching tasks running", name, running, desired)
 	}
 	return nil
+}
+
+const existingStackJobFormat = `{"Image":{{json .Spec.TaskTemplate.ContainerSpec.Image}},"Iteration":{{if .JobStatus}}{{.JobStatus.JobIteration.Index}}{{else}}null{{end}},"ReplicatedJob":{{json .Spec.Mode.ReplicatedJob}}}`
+
+func checkExistingStackJob(cfg *existingStackConfig, name, digest string, replicated bool, run existingRemoteRun) error {
+	body, err := run(cfg.docker("service", "inspect", "--format", existingStackJobFormat, name))
+	if err != nil {
+		return fmt.Errorf("inspect job %s: %w", name, err)
+	}
+	var job struct {
+		Image         string
+		Iteration     *uint64
+		ReplicatedJob *struct{ TotalCompletions *uint64 }
+	}
+	if err := json.Unmarshal([]byte(body), &job); err != nil {
+		return fmt.Errorf("decode job %s: %w", name, err)
+	}
+	if digest == "" || rootImageDigest(job.Image) != digest {
+		return fmt.Errorf("service %s has a different image in its desired spec", name)
+	}
+	if job.Iteration == nil {
+		return fmt.Errorf("service %s has no verifiable job iteration", name)
+	}
+	desired := uint64(1) // existing-stack requires a single Swarm node.
+	if replicated {
+		spec := job.ReplicatedJob
+		if spec == nil || spec.TotalCompletions == nil {
+			return fmt.Errorf("service %s has no verifiable job completion count", name)
+		}
+		desired = *spec.TotalCompletions
+	}
+	tasks, err := inspectExistingStackTasks(cfg, name, run)
+	if err != nil {
+		return err
+	}
+	// A repeated job can use the same digest. Only the current iteration and
+	// its newest attempt per replica slot or node can establish completion.
+	latest := map[string]existingStackTask{}
+	for _, task := range tasks {
+		if task.JobIteration == nil || task.JobIteration.Index != *job.Iteration {
+			continue
+		}
+		key := task.NodeID
+		if replicated {
+			key = strconv.Itoa(task.Slot)
+		}
+		if previous, ok := latest[key]; !ok || task.CreatedAt.After(previous.CreatedAt) {
+			latest[key] = task
+		}
+	}
+	var mismatch error
+	var completed uint64
+	for _, task := range latest {
+		if task.Status.State == "failed" || task.Status.State == "rejected" {
+			return fmt.Errorf("%w: service %s task %s is %s", errExistingStackJobFailed, name, task.ID, task.Status.State)
+		}
+		if rootImageDigest(task.Spec.ContainerSpec.Image) != digest {
+			mismatch = fmt.Errorf("service %s task %s has a different image digest", name, task.ID)
+		}
+		if task.Status.State == "complete" {
+			completed++
+		}
+	}
+	if mismatch != nil {
+		return mismatch
+	}
+	if completed != desired || completed != uint64(len(latest)) {
+		return fmt.Errorf("service %s has %d of %d job tasks complete", name, completed, desired)
+	}
+	return nil
+}
+
+type existingStackTask struct {
+	ID           string
+	DesiredState string
+	Status       struct{ State string }
+	Spec         struct{ ContainerSpec struct{ Image string } }
+	Slot         int
+	NodeID       string
+	CreatedAt    time.Time
+	JobIteration *struct{ Index uint64 }
+}
+
+func inspectExistingStackTasks(cfg *existingStackConfig, name string, run existingRemoteRun) ([]existingStackTask, error) {
+	listed, err := run(cfg.docker("service", "ps", "--no-trunc", "-q", name))
+	if err != nil {
+		return nil, fmt.Errorf("list tasks for service %s: %w", name, err)
+	}
+	ids := strings.Fields(listed)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	// service ps can omit the digest from tag-and-digest references.
+	// Inspect the task specs and states for exact digest evidence.
+	body, err := run(cfg.docker(append([]string{"inspect", "--type", "task"}, ids...)...))
+	if err != nil {
+		return nil, fmt.Errorf("inspect tasks for service %s: %w", name, err)
+	}
+	var tasks []existingStackTask
+	if err := json.Unmarshal([]byte(body), &tasks); err != nil {
+		return nil, fmt.Errorf("decode tasks for service %s: %w", name, err)
+	}
+	if len(tasks) != len(ids) {
+		return nil, fmt.Errorf("service %s has an incomplete task inspection", name)
+	}
+	return tasks, nil
 }
