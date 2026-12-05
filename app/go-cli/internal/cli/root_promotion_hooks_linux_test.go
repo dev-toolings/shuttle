@@ -161,7 +161,7 @@ secrets:
 }
 
 func TestStackApplyJournalsPreparationBeforeMigration(t *testing.T) {
-	for _, scenario := range []string{"fresh release", "retry after network and database preparation", "new deploy retries preparation", "hook failure preserves traffic", "new deploy retries failed hook", "refuse foreign network"} {
+	for _, scenario := range []string{"fresh release", "refuse invalid Docker schema", "retry after network and database preparation", "new deploy retries preparation", "hook failure preserves traffic", "new deploy retries failed hook", "refuse foreign network"} {
 		t.Run(scenario, func(t *testing.T) {
 			isolateRootStackPreflight(t)
 			now := time.Now()
@@ -178,6 +178,7 @@ func TestStackApplyJournalsPreparationBeforeMigration(t *testing.T) {
 			oldRegistry, oldImage := rootStackRegistryImage, rootRegistryImage
 			oldOwnership, oldJob, oldDeploy := rootPostgresOwnershipPreflight, rootPreDeployTask, rootStackDeployOutput
 			oldCreate, oldPostgres, oldGateway := rootPrepareNetworkCreate, rootPreparePostgres, rootPreDeployDatabaseGateway
+			oldConfigRun, oldPreparePhase := rootStackConfigRun, rootStackPreparePhase
 			oldHistory, oldEffective, oldWait := swarmTaskHistoryValue, rootStackEffectiveFile, rootStackWait
 			oldTraffic, oldSweep := rootStackPublishTraffic, rootStackSweep
 			oldFirstRelease, oldMode := rootStackFirstRelease, rootStackPromotionMode
@@ -186,6 +187,7 @@ func TestStackApplyJournalsPreparationBeforeMigration(t *testing.T) {
 				rootStackRegistryImage, rootRegistryImage = oldRegistry, oldImage
 				rootPostgresOwnershipPreflight, rootPreDeployTask, rootStackDeployOutput = oldOwnership, oldJob, oldDeploy
 				rootPrepareNetworkCreate, rootPreparePostgres, rootPreDeployDatabaseGateway = oldCreate, oldPostgres, oldGateway
+				rootStackConfigRun, rootStackPreparePhase = oldConfigRun, oldPreparePhase
 				swarmTaskHistoryValue, rootStackEffectiveFile, rootStackWait = oldHistory, oldEffective, oldWait
 				rootStackPublishTraffic, rootStackSweep = oldTraffic, oldSweep
 				rootStackFirstRelease, rootStackPromotionMode = oldFirstRelease, oldMode
@@ -219,12 +221,43 @@ networks:
 secrets:
   demo_postgres_password_v1: {external: true}
 `)
+			schemaRefused := scenario == "refuse invalid Docker schema"
+			if schemaRefused {
+				payload = []byte(strings.Replace(string(payload), "    read_only: true\n", "    group_add: ['123']\n    read_only: true\n", 1))
+			}
 			plan := rootplan.Plan{
 				Action: "stack-apply", OperationID: request.ID, OperationKind: request.Kind, OperationApp: request.App,
 				OperatorKeyFingerprint: request.OwnerKeyFingerprint, RequiredHostFingerprint: request.Host,
 				ExpiresAt: now.Add(time.Minute).Format(time.RFC3339),
 				Stack:     &rootplan.StackOperation{App: request.App, PayloadSHA256: rootplan.PayloadDigest(payload)},
 				PreDeploy: &rootplan.PreDeployOperation{Service: "web", Command: []string{"migrate"}, TimeoutSeconds: 30},
+			}
+			const syntheticSecret = "synthetic-parser-output"
+			var schemaFile string
+			rootStackConfigRun = func(command *exec.Cmd) error {
+				if len(command.Args) != 5 || !slices.Equal(command.Args[:4], []string{"/usr/bin/docker", "stack", "config", "-c"}) ||
+					command.Stdout != nil || command.Stderr != nil {
+					t.Fatal("schema validation must use Docker stack config and discard both output streams")
+				}
+				schemaFile = command.Args[4]
+				body, err := os.ReadFile(schemaFile)
+				if err != nil || rootplan.PayloadDigest(body) != plan.Stack.PayloadSHA256 {
+					t.Fatal("Docker stack config did not receive the exact signed bytes")
+				}
+				if schemaRefused {
+					return errors.New("services.web Additional property group_add is not allowed: " + syntheticSecret)
+				}
+				return nil
+			}
+			rootStackPreparePhase = func(plan rootplan.Plan, run func(context.Context) error) error {
+				if schemaFile == "" {
+					t.Fatal("preparation phase opened before Docker stack config")
+				}
+				if _, err := os.Stat(schemaFile); !os.IsNotExist(err) {
+					t.Fatalf("Docker stack config left the temporary manifest behind: %v", err)
+				}
+				schemaFile = ""
+				return oldPreparePhase(plan, run)
 			}
 			current := rootStackPreflightCurrentPath(plan.Stack.App)
 			serving := []byte(strings.ReplaceAll(string(payload), strings.Repeat("a", 64), strings.Repeat("b", 64)))
@@ -307,6 +340,9 @@ secrets:
 			}
 			rootStackDeployOutput = func(*exec.Cmd) ([]byte, error) {
 				actions = append(actions, "deploy")
+				if schemaRefused {
+					return []byte("services.web Additional property group_add is not allowed"), errors.New("exit status 1")
+				}
 				return nil, nil
 			}
 			rootStackWait = func(string, string, time.Time, time.Duration) error {
@@ -318,7 +354,7 @@ secrets:
 				return nil
 			}
 
-			if retryWithNewDeploy || retryAfterHook {
+			if retryWithNewDeploy || retryAfterHook || schemaRefused {
 				if err := handle.ExecutePhase(t.Context(), "writers-initialize", func(context.Context, coord.Record) error { return nil }); err != nil {
 					t.Fatal(err)
 				}
@@ -347,6 +383,17 @@ secrets:
 				cfg := &config.Config{Deploy: config.Deploy{PreDeploy: &config.PreDeploy{Service: "web"}}}
 				err = applySwarmPromotion(cfg, operation, func() ssh.Result {
 					stderr := captureStderr(t, func() { err = applyRootStack(plan, payload) })
+					if schemaRefused {
+						if err == nil || len(actions) != 0 {
+							t.Fatalf("Docker schema refusal must precede preparation and migration: actions=%v error=%v", actions, err)
+						}
+						const want = "docker stack config could not validate the signed stack"
+						if !strings.Contains(err.Error(), want) || !strings.Contains(stderr, rootKnownOutcomeMarker+want) ||
+							strings.Contains(stderr, syntheticSecret) || strings.Contains(err.Error(), syntheticSecret) {
+							t.Fatal("expected a sanitized known schema refusal")
+						}
+						return ssh.Result{Code: 1, Stderr: stderr + "\n" + err.Error()}
+					}
 					wantErr := setupErr
 					if retryAfterHook {
 						wantErr = migrationErr
@@ -363,6 +410,12 @@ secrets:
 				record, err := coordinator.Get(t.Context(), request.ID)
 				if err != nil || record.State != "failed" || record.RecoveryRequired {
 					t.Fatalf("preparation failure blocked a new deployment: state=%s recovery=%t error=%v", record.State, record.RecoveryRequired, err)
+				}
+				if schemaRefused {
+					if _, err := os.Stat(current); !os.IsNotExist(err) || record.CurrentManifestSHA256 != "" {
+						t.Fatalf("Docker schema refusal wrote a release manifest: %v", err)
+					}
+					return
 				}
 				request.ID = ""
 				next, err := coordinator.Reserve(t.Context(), request)

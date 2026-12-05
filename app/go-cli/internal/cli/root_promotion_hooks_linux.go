@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -73,6 +74,33 @@ func preDeployServiceName(app string) string {
 
 var rootPreDeployDatabaseGateway = dockerGatewayAddress
 var rootPreDeployTask = runRootPreDeployJob
+var rootStackConfigRun = (*exec.Cmd).Run
+
+func validateRootDockerStack(payload []byte) error {
+	file, err := os.CreateTemp("", ".shuttle-stack-config-*.yml")
+	if err != nil {
+		return fmt.Errorf("create private file for Docker stack validation: %w", err)
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(payload)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return fmt.Errorf("write signed stack for Docker validation: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), rootStackPreflightBudget)
+	defer cancel()
+	command := exec.CommandContext(ctx, "/usr/bin/docker", "stack", "config", "-c", file.Name())
+	command.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+	// Both streams go to the null device: even a parser error can quote a
+	// value from the signed manifest.
+	if err := rootStackConfigRun(command); err != nil {
+		if ctx.Err() != nil {
+			return errors.New("docker stack config timed out validating the signed stack")
+		}
+		return errors.New("docker stack config could not validate the signed stack. Check Docker CLI support and the Swarm stack schema")
+	}
+	return nil
+}
 
 func rootStackPreDeployArgs(plan rootplan.Plan, payload []byte) ([]string, error) {
 	declared, err := stackDeclaresManagedDatabase(payload)

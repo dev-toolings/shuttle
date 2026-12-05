@@ -104,8 +104,12 @@ Deployments with a pre-deploy hook require the helper capability
 If the helper lacks it, run `shuttle helper update --dry-run`, then
 `shuttle helper update --yes`, before retrying the deployment.
 
-For a deployment with a pre-deploy hook, a completed `stack-prepare` phase
-records that the application networks and native database were provisioned.
+For a deployment with a pre-deploy hook, the helper runs `docker stack config`
+on the signed manifest before provisioning networks or the native database
+and before starting the hook. It discards Docker's output, which can contain
+secret values. A validation refusal is recorded as a known `stack-prepare`
+failure and closes as failed after the deploy writers stop. A completed
+`stack-prepare` phase records that the prerequisites were provisioned.
 A subsequent deployment reuses the networks owned by the stack and the
 PostgreSQL objects in the ownership ledger. A known preparation or hook
 failure before any release manifest was written can close as failed after the

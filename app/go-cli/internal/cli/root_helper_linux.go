@@ -992,12 +992,18 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 	}
 	var hookArgs []string
 	if plan.PreDeploy != nil {
+		schemaErr := validateRootDockerStack(payload)
 		// This is an internal journal phase of the same authenticated
 		// stack-apply request. Each preparation step owns its resources and
 		// can be replayed even if the helper stopped between steps.
 		if err := rootStackPreparePhase(plan, func(phase context.Context) error {
 			if err := preRunVerifyIdentity(plan); err != nil {
 				return err
+			}
+			// A durable refusal lets the client close the deploy after its
+			// secret phases. Preparation must not touch any resources.
+			if schemaErr != nil {
+				return coord.KnownOutcome(schemaErr)
 			}
 			var err error
 			hookArgs, err = rootStackPreDeployArgs(plan, payload)
