@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -328,11 +329,6 @@ func (s Store) saveEntries(entries map[string]Secret) error {
 		entry.Version = version
 		entries[key] = entry
 	}
-	path := s.path()
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
 	passphrase, err := s.passphrase()
 	if err != nil {
 		return err
@@ -342,7 +338,31 @@ func (s Store) saveEntries(entries map[string]Secret) error {
 	if err != nil {
 		return err
 	}
-	return writeStoreFile(path, raw)
+	return writeStoreFile(s.path(), raw)
+}
+
+// Keep the lock on a separate inode because writeStoreFile replaces the store.
+// Closing the lock file releases the lock, and the pathname stays for waiters.
+func (s Store) lockForWrite() (*os.File, error) {
+	path := s.path()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		if err != syscall.EINTR {
+			break
+		}
+	}
+	if err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("lock secrets store: %w", err)
+	}
+	return lock, nil
 }
 
 func writeStoreFile(path string, raw []byte) error {
@@ -383,6 +403,11 @@ func writeStoreFile(path string, raw []byte) error {
 }
 
 func (s Store) Set(key string, value string) error {
+	lock, err := s.lockForWrite()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	entries, err := s.loadEntries()
 	if err != nil {
 		return err
@@ -423,6 +448,11 @@ func (s Store) List() ([]string, error) {
 }
 
 func (s Store) Remove(key string) error {
+	lock, err := s.lockForWrite()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	entries, err := s.loadEntries()
 	if err != nil {
 		return err

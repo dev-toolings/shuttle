@@ -39,7 +39,7 @@ with previous releases.
   },
   "database": {
     "version": 18,
-    "backup": {"mode": "local", "retention": 7},
+    "backup": {"mode": "local", "retention": 7, "recipient": "age1..."},
     "roles": [{"name": "demo"}],
     "databases": [{"name": "demo", "owner": "demo"}]
   },
@@ -67,6 +67,19 @@ The value is applied by every `shuttle setup`, so a change takes effect at the
 next setup of that app, including on a host installed before this setting.
 `retention.min_free_percent` remains fixed at 20. Which account connects, and
 what runs on the host, depends on the strategy.
+
+### Application names
+
+`app` accepts 1 to 63 ASCII characters. Start with a lowercase letter or a
+digit, then use lowercase letters, digits or hyphens. For example, `1demo`
+and `2026-api` are both valid application names. Keep `app` a string in JSON,
+including when it contains only digits.
+
+The application name stays the same in stack names, resource paths and Caddy
+upstreams. The managed PostgreSQL role and database replace hyphens with
+underscores, add `app_` when the name starts with a digit, then keep the first
+63 characters. For example, `2026-api` uses `app_2026_api`. The host checks
+ownership before changing an existing role or database with the derived name.
 
 ### Redis image selection
 
@@ -345,6 +358,14 @@ addresses the managed database on. A second cluster would land on 5433 and the
 application would keep talking to the first one. `setup` refuses a target
 cluster that is not on 5432 rather than configuring the wrong database.
 
+When setup writes `pg_hba.conf`, it updates an existing Shuttle access block
+in place or appends a new block after the current rules. PostgreSQL uses the
+first matching rule, so earlier database- or role-specific rejects keep their
+priority. Setup reports the file and line and stops before editing either
+PostgreSQL configuration file if an earlier rule for all databases and all
+users overlaps loopback or the Docker gateway subnet and uses a method other
+than SCRAM.
+
 Declaring `database.version` does more than pick a major: it makes the
 application's database **managed**. Shuttle records the PostgreSQL roles and
 databases it creates in `/var/lib/shuttle/apps/<app>/postgres.json`, and
@@ -440,11 +461,27 @@ Use empty arrays or omit `roles` or `databases` when there are no objects of
 that kind to record. Do not add an object merely because its name matches the
 application. A recorded derived role still has its password re-synchronised on
 every deploy. On an adopted host whose PostgreSQL you manage yourself, that
-would reset a live credential, so leave the `database` block out entirely.
+would reset a live credential, so leave `database.version`, `database.roles`,
+and `database.databases` unset.
 `setup` still converges the cluster: with no declared version it adopts the
 single supported cluster it finds under `/etc/postgresql`, installs 18 (the
 default) if it finds none, and refuses to guess if it finds several, asking you to name one
 with `database.version`.
+
+### `database.backup.recipient`
+
+Every Swarm setup that configures native PostgreSQL, including adoption,
+requires an age X25519 public recipient for the host's backup timer. Supply
+the `age1...` value printed by `shuttle backup keygen`, and keep the private
+identity outside the host and Git. `shuttle infra recreate` checks for the
+recipient before destroying the declared guest. If Shuttle should leave
+application roles and passwords under your control, omit `database.version`
+and declare only `database.backup.recipient`.
+
+The timer is shared by the host. The last setup sets the recipient for future
+`*.sql.gz.age` archives, so use the same recipient in each app's configuration.
+Keep the previous identities for as long as their encrypted archives are
+retained. See [Backups](backups.md#daily-native-postgresql-backups) for recovery.
 
 ### Registry cache
 
@@ -940,11 +977,22 @@ public`. A non-2xx fails the promotion. It is not `deploy.availability_url`,
 which stays an HTTP call from the operator's machine and remains forbidden on
 an internal application.
 
-`deploy.pre_deploy` runs once, on the digest that is about to be promoted,
-before `docker stack deploy`. `service` names whose network and secrets are
-used, `command` is an argument list, `timeout_seconds` defaults to 120 and
-cannot exceed 600. A non-zero exit cancels the promotion. The stack that is
-already serving is not touched.
+`deploy.pre_deploy` runs a one-shot job before `docker stack deploy`. The named
+`service` supplies the job's pinned image, environment, secret targets and
+permissions, network attachments, resource limits, user and writable tmpfs
+mounts. The job drops the service's capabilities, uses its read-only
+filesystem policy and inherits the Swarm daemon's no-new-privileges default.
+The job uses its own network identity. `command` is an argument list and
+`timeout_seconds` defaults to 120 with a maximum of 600.
+
+On a deployment with a hook, `stack-apply` records a `stack-prepare` phase
+before the job starts. It creates the application Swarm networks and provisions the
+native managed PostgreSQL database and credentials, including on the first
+release. Preparation reuses owned resources on retry. A non-zero hook exit
+cancels promotion before any serving task or route is updated. When the
+helper records a known failure and deploy writers have closed, another
+`shuttle deploy` can reuse the prepared resources. An interrupted or
+uncertain outcome follows the normal operations recovery workflow.
 
 `services.<name>.replicas` is what Swarm receives. The published service stays
 at one replica. A compose file that names a different replica count for the

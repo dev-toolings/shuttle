@@ -20,8 +20,8 @@ database. Web owns its service and uses the declared HTTPS test API. Full owns
 both services and the database. All profiles own a private overlay, an ingress
 relay and their exact Caddy fragment. A configured storage path gets its own
 named volume. All application tasks have one replica and stop-first updates.
-The aggregate ceiling includes the relay and any migration replacing the API
-task. Native PostgreSQL and the build machine have separate host budgets.
+The aggregate ceiling includes the relay, the preview data services and any
+migration replacing the API task. Native PostgreSQL and the build machine have separate host budgets.
 
 ## Proxmox workstation controller
 
@@ -163,6 +163,30 @@ in the policy. Only this fixed relay joins `caddy_network`. Workload services
 stay on their own internal overlay. Caddy's local admin API and `wget` in the
 edge container are needed to verify active host matchers after a reload.
 
+### Single development VM
+
+One VM can hold the builder, the probe and every preview. Run Shuttle setup
+on it with `caddy.tunnel_only: true`, then:
+
+1. Create the build account `baybuild` without Docker access. Run BuildKit
+   as a root-managed container on the host network with its socket in a
+   directory owned by `root:baybuild` (mode 0750), and mark
+   `127.0.0.1:5000` as an HTTP registry in its `buildkitd.toml`. As
+   `baybuild`, register it with
+   `docker buildx create --name preview-build --driver remote unix:///run/bay-buildkit/buildkitd.sock`.
+2. Create a login account `bayprobe` whose `authorized_keys` holds only the
+   `baybuild` probe key with `restrict`. Give `baybuild` an SSH alias
+   `external-probe` to `bayprobe@127.0.0.1` with the pinned host key. Keep the
+   account's SSH access with `shuttle setup --adopt --retain-user bayprobe`.
+   The probe still reaches the preview through public DNS and the tunnel.
+3. Prepare PostgreSQL as described in [Native PostgreSQL](#native-postgresql).
+   Also reject `+shuttle_bay` on every `host` rule path, since setup allows
+   the loopback and Docker gateway networks.
+
+Measured on a 6 vCPU, 12 GiB VM: a warm `up` of an API profile with its
+database, Redis, RabbitMQ and Meilisearch reached the HTTPS check in 28 s,
+and `down` removed everything in 20 s.
+
 ## Operator policy
 
 Put this document in `/etc/shuttle/bay/demo.yaml` or its JSON equivalent in
@@ -170,6 +194,11 @@ Put this document in `/etc/shuttle/bay/demo.yaml` or its JSON equivalent in
 with values for the target. An optional `bay` block is also recognized in a
 Shuttle project configuration. Authority to execute comes from the operator
 copy in `/etc/shuttle/bay`.
+
+Project names follow the [application name rules](configuration.md#application-names)
+and end with a letter or digit to fit the image repository. A name such as
+`2026-api` keeps its prefix in preview stack and image names. Bay reserves
+room for the preview suffix and Docker secrets in generated names.
 
 ```yaml
 app: demo
@@ -252,53 +281,46 @@ bindings declared as build arguments still affect the image.
 
 Each new build updates `:buildcache` in that project's API or web repository on
 the VPS registry. It contains reusable final-stage layers for subsequent builds,
-including after a worker cache prune or a VM replacement. The finished images
-and their attestations stay in the registry and on the target, respectively.
-Bay deploys a verified image digest and uses that digest to skip rebuilding
-when the recorded inputs match. The cache tag can move independently.
+including after a worker cache prune or a VM replacement. Bay deploys a
+verified image digest and uses that digest to skip rebuilding when the
+recorded inputs match. The cache tag can move independently. After draining a
+preview's services, an update releases a superseded image unless another
+recorded preview still references it.
 
-## Shared preview dependencies on Proxmox
+`down`, and so `gc`, deletes the preview's images that no other recorded
+preview of the project deploys: the node copy, the registry manifest and the
+attestations that name it. The registry garbage collector then reclaims their
+blobs, but only while no other operation runs on the host; otherwise a later
+removal or deploy reclaims them. An `up` with the same inputs afterwards
+rebuilds from the layer cache.
 
-Run a dedicated unprivileged Debian 13 LXC named `shuttle-bay-infra`.
-It can serve multiple development targets and projects. The builder VM
-continues to build images and probe HTTPS. Deploy application tasks on their
-selected Swarm target. Keep the LXC on a private management network.
+## Preview data services
 
-Run [bootstrap-infra.sh](../infra/bay-proxmox/bootstrap-infra.sh) as root in
-the new guest. Install `bay-infra.py` to `/usr/local/libexec/shuttle-bay-infra.py`
-and the two service units `shuttle-bay-infra.service` and
-`shuttle-bay-redis@.service` to `/etc/systemd/system/`. Enable the broker with
-`systemctl daemon-reload` and `systemctl enable --now shuttle-bay-infra`.
-Each enrolled target gets a dedicated key generated inside the LXC. Give the
-controller the LXC's verified SSH host key and the target's pinned SSH alias.
+Redis, RabbitMQ and Meilisearch run inside the preview stack, one instance
+of each per preview. They join only the preview's private overlay, are
+reachable by their service name and disappear with the stack. PostgreSQL
+stays native on the host, as described in [Native PostgreSQL](#native-postgresql).
 
-```sh
-python3 infra/bay-proxmox/link-infra.py build-target 192.0.2.21 \
-  --identity ~/.ssh/bay-infra-admin --known-hosts ~/.ssh/bay-infra-known-hosts
-```
-
-The link uses reverse Unix sockets over the target's existing SSH entry point.
-Only the target's helper can request leases on the management socket. Only the
-trusted relay mounts the data socket. Its access token is a Swarm secret.
-Publish a relay image built from this version before enabling infrastructure.
-PostgreSQL, RabbitMQ and Meilisearch listen on the LXC loopback. Private Redis
-instances use Unix sockets and each receives a 64 MiB keyspace limit.
-
-Choose the dependencies in the root-owned project policy. For example,
-add this to an API or full project policy and adjust its total task budget:
+Choose the services in the root-owned project policy. Pin each image by
+digest, resolved from the latest stable official release. Redis and
+RabbitMQ use the official Debian-based images, which run as account 999.
+For example, add this to an API or full project policy and adjust its total
+task budget:
 
 ```yaml
   database:
+    protected: [postgres]
     url_binding: DATABASE_URL
     migrate: ["/app/migrate"]
   infrastructure:
-    postgresql: true
     redis_url_binding: REDIS_URL
+    redis_image: redis@sha256:<digest>
     rabbitmq_url_binding: MESSENGER_BULK_DSN
     rabbitmq_queue: core_bulk
+    rabbitmq_image: rabbitmq@sha256:<digest>
     meilisearch_url_binding: MEILISEARCH_URL
     meilisearch_key_binding: MEILISEARCH_API_KEY
-    meilisearch_index_binding: MEILISEARCH_INDEX
+    meilisearch_image: getmeili/meilisearch@sha256:<digest>
   workers:
     worker-index:
       command: ["/app/worker", "index"]
@@ -307,64 +329,31 @@ add this to an API or full project policy and adjust its total task budget:
       memory_mib: 192
 ```
 
-Each binding is a file-backed runtime secret. Configure the API and worker
-to read the specified Meilisearch index rather than a fixed environment index.
-Optional workers share the API image digest and its preview-owned mounts.
-The application task budget includes workers and the relay. The shared LXC
-has a separate memory budget and caps the number of infrastructure leases.
-An optional PostgreSQL seed belongs in the root-owned
-`/var/lib/shuttle-bay-infra/seeds/<sha256>.dump` on the LXC. Set
-`database.seed_sha256` to its digest. With a local PostgreSQL policy the seed
-remains on the Swarm host as described below.
+Each binding is a file-backed runtime secret of the API and its workers:
+`redis://:<password>@redis:6379`, `amqp://bay:<password>@rabbitmq:5672/preview`
+(followed by the queue when set), `http://meilisearch:7700` and the
+Meilisearch master key. The instance is private to the preview, so the
+application keeps its usual index names. One root-only credential file per
+preview, next to the ledger, derives every password. A repeated `up` keeps
+it, and `down` removes it after the services are gone. Each service gets a
+fixed task limit counted in the profile budget: Redis 100 millicpus and
+64 MiB, RabbitMQ 500 and 320 MiB, Meilisearch 300 and 512 MiB. Redis and
+RabbitMQ keep their data in memory. Meilisearch keeps its index on a
+preview-owned volume that `down` removes.
 
-`up` reserves the named resources before deploying tasks. `down` and `gc`
-verify that the endpoints and ownership record are gone before clearing the
-preview ledger. A missing socket or an unverified cleanup leaves a retryable
-state. The operator can verify two disposable leases on an enrolled target
-with `sudo python3 infra/bay-proxmox/smoke-infra.py`.
-
-### Adopt an existing service LXC
-
-Use the adoption script on a host that already serves other consumers. The
-new-host bootstrap changes listeners, PostgreSQL authentication and service
-configuration and is intended for a dedicated guest.
-
-Prepare a PostgreSQL cluster on the LXC for preview roles. A separate native
-cluster bound to loopback can use port 55432 alongside an existing cluster on
-5432. Its local socket must be under `/run/postgresql`. Set up the
-`shuttle_bay` NOLOGIN group, same-user SCRAM rules and explicit rejection of
-that group's connections to other databases. Verify the effective CONNECT ACL
-for every protected database on the selected cluster. In a shared cluster,
-plan any change to existing PUBLIC grants with its owners before adoption.
-
-The existing RabbitMQ and Meilisearch services must accept local connections
-on 5672 and 7700. The broker uses local RabbitMQ administration and a
-root-owned mode-0600 file under `/etc` containing the Meilisearch administrative
-key on a single line. Redis remains a private Unix-socket instance per
-preview. The Redis server and client binaries must already be installed.
-
-```sh
-sudo sh infra/bay-proxmox/adopt-infra.sh --check infra-host 55432 /etc/shuttle-bay-infra/meili.key 3
-sudo sh infra/bay-proxmox/adopt-infra.sh --install infra-host 55432 /etc/shuttle-bay-infra/meili.key 3
-```
-
-The script checks the backends and installs the Bay broker and private Redis
-unit. The last argument bounds the number of leases on the host. Enroll the
-Swarm target with `link-infra.py`. Use the live smoke test to prove isolation
-and removal on the adopted host before switching projects to it. For the
-local PostgreSQL checks on the LXC, pass `--native-postgres --postgres-port
-55432` and select the broker's local sockets with `--admin` and `--data`.
-Verify the existing applications from their normal network path before and
-after the trial.
+`up` deploys the data services with the relay before any migration, so
+migrations and workers can reach them. Optional workers share the API image
+digest and its preview-owned mounts.
 
 ## HTTPS
 
 In tunnel mode configure a persistent operator-owned cloudflared connector on
-the Caddy overlay. Route `*.preview.example.net` to
-`http://shuttle-edge_caddy:8180`, preserving Host, with a final deny rule.
-Provision the proxied wildcard CNAME to the tunnel and a Cloudflare edge
-certificate covering that exact wildcard. A certificate for `*.example.net`
-alone does not cover this depth. Restrict access at the edge as required and
+the Caddy overlay. Preview hosts sit one label below the policy domain
+(`<branch>-<key>-preview.example.net` and `api-<branch>-<key>-preview.example.net`),
+so the free Cloudflare edge certificate for `*.example.net` covers them. Route
+`*.example.net` to `http://shuttle-edge_caddy:8180`, preserving Host, with a
+final deny rule, and provision the proxied wildcard CNAME to the tunnel.
+Records that already exist under the domain keep precedence over the wildcard. Restrict access at the edge as required and
 authorize the external probe and builder for preview access. On a dedicated
 private development host set `caddy.tunnel_only: true` in Shuttle's setup
 configuration to omit host port publications. Use the existing private
@@ -387,6 +376,8 @@ a Unix socket under `/var/run/postgresql` on port 5432. The relay accepts a
 startup packet only for the exact preview database and role and forwards it
 to this socket. The generated DSN uses SCRAM through the private overlay
 with `sslmode=disable`. Keep PostgreSQL private on the host.
+When a preview stack name starts with a digit, Bay adds `app_` to its generated
+PostgreSQL role and database name.
 
 Before enabling a database profile, the administrator must:
 
@@ -433,6 +424,6 @@ GC uses host time for expiry. An optional `gc_remotes` map records canonical
 HTTPS Git authorities by repository key. Only a branch previously witnessed
 on its configured remote can be removed for remote disappearance. An
 unavailable remote is reported and an independently expired preview can
-still be collected. Registry attestations, images, shared provider objects
-and source worktrees are retained. Install the optional agent workflow with
+still be collected. Shared provider objects and source worktrees are
+retained. Install the optional agent workflow with
 `shuttle skills install --scope user`.

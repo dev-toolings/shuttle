@@ -147,7 +147,7 @@ func (w bayWork) buildArgs(metadata string) ([]string, error) {
 	project, componentTag, _ := strings.Cut(path, "/")
 	component, tag, _ := strings.Cut(componentTag, ":")
 	repository := bay.ImageRepository(project, component)
-	if !bay.ValidName(project) || (component != "api" && component != "web") || !bayDigest.MatchString("sha256:"+tag) || w.Tag != repository+":"+tag {
+	if !bay.ValidProjectName(project) || (component != "api" && component != "web") || !bayDigest.MatchString("sha256:"+tag) || w.Tag != repository+":"+tag {
 		return nil, errors.New("Bay build requires an image tag in its project and component repository")
 	}
 	// Each publish retains its content identity. The separate cache tag keeps

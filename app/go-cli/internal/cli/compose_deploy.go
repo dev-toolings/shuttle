@@ -219,10 +219,10 @@ func buildServiceImageWithCacheOptions(cf *composeFile, serviceName string, imag
 }
 
 func buildImageWithSpecWithOptions(spec buildSpec, imageTag string, cacheImage string, dryRun bool, options buildExecutionOptions) error {
+	spec.Dockerfile = resolveBuildDockerfile(spec)
 	if err := refuseIgnoredSecretsInBuildContext(spec); err != nil {
 		return err
 	}
-	spec.Dockerfile = resolveBuildDockerfile(spec)
 	if len(options.ExtraArgs) > 0 {
 		spec.BuildArgs = append(append([]string(nil), spec.BuildArgs...), options.ExtraArgs...)
 	}

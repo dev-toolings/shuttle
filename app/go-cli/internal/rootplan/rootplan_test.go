@@ -42,6 +42,33 @@ func TestPlanRejectsShellAndUnsafeApp(t *testing.T) {
 	}
 }
 
+func TestStackPlanApplicationNameBoundaries(t *testing.T) {
+	now := time.Now().UTC()
+	fp := "SHA256:" + strings.Repeat("A", 43)
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		app   string
+		valid bool
+	}{
+		{"1demo", true},
+		{"2026-api", true},
+		{"1" + strings.Repeat("a", 62), true},
+		{"1" + strings.Repeat("a", 63), false},
+		{"-demo", false},
+		{"Demo", false},
+	} {
+		t.Run(tc.app, func(t *testing.T) {
+			plan, err := NewStackAction("stack-apply", tc.app, digest, 30, 0, fp, fp, now, time.Minute)
+			if (err == nil) != tc.valid {
+				t.Fatalf("app %q: valid = %t, got error %v", tc.app, tc.valid, err)
+			}
+			if tc.valid && plan.Stack.App != tc.app {
+				t.Fatalf("plan app = %q, want %q", plan.Stack.App, tc.app)
+			}
+		})
+	}
+}
+
 func TestRollbackAndRemovalAreTypedWithoutPayloads(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	fp := "SHA256:" + strings.Repeat("A", 43)

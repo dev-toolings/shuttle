@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/detect"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/skills"
@@ -75,7 +76,7 @@ func renderConfigYAML(app, domain, host string, port int, email, servicePort, pr
 	}
 	var b strings.Builder
 	b.WriteString("version: 2\n")
-	fmt.Fprintf(&b, "app: %s\n", app)
+	fmt.Fprintf(&b, "app: %q\n", app)
 	if expose == config.ExposeInternal {
 		b.WriteString("expose: internal\n")
 	} else {
@@ -162,7 +163,7 @@ func renderConfigYAML(app, domain, host string, port int, email, servicePort, pr
 		}
 	}
 	if nativePostgres {
-		databaseIdentifier := postgresIdentifierForApp(app)
+		databaseIdentifier := appname.PostgresIdentifier(app)
 		// The default major, not a literal: `init` and the version `setup`
 		// installs on a bare host are the same promise, and they are kept in
 		// one place so they cannot drift apart. 17 is equally supported, but a
@@ -324,24 +325,6 @@ func healthPathForPreset(preset string) string {
 	default:
 		return "/health"
 	}
-}
-
-// postgresIdentifierForApp maps the public application slug to an unquoted
-// PostgreSQL identifier. Application names allow hyphens and a leading digit,
-// while PostgreSQL resources deliberately use the stricter portable subset
-// validated by config.DatabaseConfig.
-func postgresIdentifierForApp(app string) string {
-	identifier := strings.ReplaceAll(strings.TrimSpace(app), "-", "_")
-	if identifier == "" {
-		return "app"
-	}
-	if identifier[0] >= '0' && identifier[0] <= '9' {
-		identifier = "app_" + identifier
-	}
-	if len(identifier) > 63 {
-		identifier = identifier[:63]
-	}
-	return identifier
 }
 
 func newInitCommand() *cobra.Command {

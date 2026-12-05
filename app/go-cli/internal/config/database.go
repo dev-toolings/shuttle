@@ -6,6 +6,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"filippo.io/age"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 )
 
 // SupportedDatabaseVersions are the PostgreSQL major versions Shuttle installs
@@ -61,6 +64,7 @@ type DatabaseConfig struct {
 type DatabaseBackup struct {
 	Mode      string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	Retention int    `yaml:"retention,omitempty" json:"retention,omitempty"`
+	Recipient string `yaml:"recipient,omitempty" json:"recipient,omitempty"`
 }
 
 type DatabaseRole struct {
@@ -107,13 +111,6 @@ func validatePostgresName(field, name string) error {
 	return nil
 }
 
-// DerivedDatabaseIdentifier is the role and database Shuttle provisions for an
-// application from its name alone. It is exported so the same derivation is
-// used when refusing a declared role that would collide with it.
-func DerivedDatabaseIdentifier(app string) string {
-	return strings.ReplaceAll(app, "-", "_")
-}
-
 func validateDatabaseConfig(app string, cfg DatabaseConfig) error {
 	if cfg.Version != 0 && !cfg.Managed() {
 		return fmt.Errorf("database.version must be one of %s", supportedDatabaseVersionList())
@@ -123,6 +120,11 @@ func validateDatabaseConfig(app string, cfg DatabaseConfig) error {
 	}
 	if cfg.Backup.Retention != 0 && cfg.Backup.Retention != 7 {
 		return fmt.Errorf("database.backup.retention must be 7")
+	}
+	if cfg.Backup.Recipient != "" {
+		if _, err := age.ParseX25519Recipient(cfg.Backup.Recipient); err != nil {
+			return errors.New("database.backup.recipient must be an age X25519 public recipient (age1...)")
+		}
 	}
 	if len(cfg.Roles) == 0 && len(cfg.Databases) == 0 {
 		return nil
@@ -139,7 +141,7 @@ func validateDatabaseConfig(app string, cfg DatabaseConfig) error {
 	if len(cfg.Roles) > maxDatabaseObjects || len(cfg.Databases) > maxDatabaseObjects {
 		return fmt.Errorf("database.roles and database.databases are limited to %d entries each", maxDatabaseObjects)
 	}
-	derived := DerivedDatabaseIdentifier(app)
+	derived := appname.PostgresIdentifier(app)
 	roles := make(map[string]struct{}, len(cfg.Roles))
 	for index, role := range cfg.Roles {
 		if err := validatePostgresName(fmt.Sprintf("database.roles[%d].name", index), role.Name); err != nil {

@@ -193,13 +193,19 @@ func TestBayRuntimeWebReusesAttestedImageAcrossAPIRevisions(t *testing.T) {
 	web.APIBindingRuntimeOnly = true
 	h.policy.Components["web"] = web
 	h.policy.Repositories["frontend"] = "/srv/frontend"
-	id, err := bay.Names(h.project, "repo", "first", h.policy.Domain)
-	if err != nil {
-		t.Fatal(err)
+	oldWorker, oldAvailable, oldShared := bayWorker, bayManifestAvailable, bayShared
+	oldDocker, oldDelete := bayDocker, bayDeleteManifest
+	t.Cleanup(func() {
+		bayWorker, bayManifestAvailable, bayShared = oldWorker, oldAvailable, oldShared
+		bayDocker, bayDeleteManifest = oldDocker, oldDelete
+	})
+	bayShared = func(f func() error) error { return f() }
+	bayDocker = func(context.Context, io.Reader, ...string) (string, error) {
+		return "", errors.New("shared image should remain on the node")
 	}
-	r := &bayRecord{Identity: id, Profile: "full", Commits: map[string]string{"repo": "api-1", "frontend": "web-1"}, Images: map[string]string{"api": "api-1"}}
-	oldWorker, oldAvailable := bayWorker, bayManifestAvailable
-	t.Cleanup(func() { bayWorker, bayManifestAvailable = oldWorker, oldAvailable })
+	bayDeleteManifest = func(context.Context, string, string) error {
+		return errors.New("shared manifest should remain in the registry")
+	}
 	builds := 0
 	bayWorker = func(_ context.Context, _ string, w bayWork) (bayWorkResult, error) {
 		builds++
@@ -209,21 +215,42 @@ func TestBayRuntimeWebReusesAttestedImageAcrossAPIRevisions(t *testing.T) {
 		return bayWorkResult{Digest: "sha256:" + strings.Repeat("a", 64)}, nil
 	}
 	bayManifestAvailable = func(context.Context, string, string) (bool, error) { return true, nil }
-	first, cached, err := h.build(t.Context(), r, "web")
+	admit := func(branch, api, web string) *bayRecord {
+		t.Helper()
+		id, err := bay.Names(h.project, "repo", branch, h.policy.Domain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := h.admit(id, bay.Request{Branch: branch, Profile: "full"}, branch, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Commits = map[string]string{"repo": api, "frontend": web}
+		r.Images["api"] = api
+		return r
+	}
+	buildWeb := func(r *bayRecord) (string, bool, error) {
+		build, err := h.prepareBuild(t.Context(), r, "web")
+		if err != nil {
+			return "", false, err
+		}
+		ref, err := h.build(t.Context(), build)
+		if err != nil {
+			return "", false, err
+		}
+		return ref, build.cached != "", h.recordBuild(t.Context(), r, "web", build, ref)
+	}
+	first, cached, err := buildWeb(admit("first", "api-1", "web-1"))
 	if err != nil || cached {
 		t.Fatalf("first build: cached=%v, error=%v", cached, err)
 	}
-	r.Identity, err = bay.Names(h.project, "repo", "second", h.policy.Domain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Commits["repo"], r.Images["api"] = "api-2", "api-2"
-	second, cached, err := h.build(t.Context(), r, "web")
+	r := admit("second", "api-2", "web-1")
+	second, cached, err := buildWeb(r)
 	if err != nil || !cached || first != second || builds != 1 {
 		t.Fatalf("backend change rebuilt web: %v %d %v", cached, builds, err)
 	}
 	r.Commits["frontend"] = "web-2"
-	if _, cached, err := h.build(t.Context(), r, "web"); err != nil || cached || builds != 2 {
+	if _, cached, err := buildWeb(r); err != nil || cached || builds != 2 {
 		t.Fatalf("frontend commit did not invalidate cache: %v %d %v", cached, builds, err)
 	}
 }

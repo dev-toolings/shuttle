@@ -1,8 +1,10 @@
 package readiness
 
 import (
+	"encoding/csv"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,6 +66,121 @@ printf '%s\n' "$body" | awk 'BEGIN{IGNORECASE=1} /Failed password|Invalid user|a
 	}
 	const threshold = 20
 	return CheckResult{ID: "security.failed_ssh_logins_recent", Title: "Recent SSH authentication failures stay below the alert threshold", Category: "security", Severity: Medium, Status: ternaryStatus(count < threshold), Summary: ternary(count < threshold, fmt.Sprintf("%d failed SSH authentication event(s) in the last 24 hours.", count), fmt.Sprintf("%d failed SSH authentication events in the last 24 hours exceed the threshold of %d.", count, threshold)), Remediation: "Review the SSH journal, confirm Fail2ban bans offenders, and restrict upstream access if scanning persists.", Evidence: map[string]any{"windowHours": 24, "count": count, "threshold": threshold}}
+}
+
+func checkSudoLogging(adapter execx.Adapter) CheckResult {
+	result := CheckResult{ID: "security.sudo_logging_disabled", Title: "Sudo commands leave an audit trail",
+		Category: "security", Severity: Medium,
+		Remediation: "Review the Defaults entries that disable event logging, then validate the policy with visudo -c."}
+
+	res := adapter.Run("LC_ALL=C /usr/bin/sudo -V", 3*time.Second)
+	if res.Stderr != "" {
+		return unavailableResult(result, "sudo -V reported a diagnostic while identifying the sudo implementation.")
+	}
+	version, _, _ := strings.Cut(res.Stdout, "\n")
+	if res.ExitCode != 0 || !strings.HasPrefix(strings.TrimRight(version, " \t\r"), "Sudo version ") {
+		return unavailableResult(result, "sudo-rs or unknown sudo implementation: logging is not configured through classic Defaults")
+	}
+
+	res = adapter.Run(`for tool in /usr/sbin/visudo /usr/bin/cvtsudoers; do
+  [ -e "$tool" ] || tool=$tool.ws
+  [ -x "$tool" ] || exit 127
+  printf '%s\n' "$tool"
+done`, time.Second)
+	tools := strings.Fields(res.Stdout)
+	if res.ExitCode != 0 || len(tools) != 2 ||
+		(tools[0] != "/usr/sbin/visudo" && tools[0] != "/usr/sbin/visudo.ws") ||
+		(tools[1] != "/usr/bin/cvtsudoers" && tools[1] != "/usr/bin/cvtsudoers.ws") {
+		return unavailableResult(result, "Classic sudo requires both visudo and cvtsudoers to verify logging.")
+	}
+
+	if res = adapter.Run("LC_ALL=C exec "+tools[0]+" -c", 3*time.Second); res.ExitCode != 0 || res.Stderr != "" {
+		return unavailableResult(result, "visudo -c failed or reported a diagnostic while validating the sudoers policy.")
+	}
+	res = adapter.Run("LC_ALL=C exec "+tools[1]+" -c /dev/null -i sudoers -f csv -d all -s aliases,privileges /etc/sudoers", 5*time.Second)
+	if res.ExitCode != 0 || res.Stderr != "" {
+		return unavailableResult(result, "cvtsudoers failed or reported a diagnostic while reading the sudoers policy.")
+	}
+
+	reader := csv.NewReader(strings.NewReader(res.Stdout))
+	reader.FieldsPerRecord = 5
+	rows, err := reader.ReadAll()
+	header := []string{"defaults_type", "binding", "name", "operator", "value"}
+	if err != nil || len(rows) == 0 || !slices.Equal(rows[0], header) {
+		return unavailableResult(result, "cvtsudoers returned malformed Defaults CSV.")
+	}
+
+	settings := map[string]string{
+		"syslog": "", "logfile": "", "log_allowed": "", "log_denied": "",
+		"syslog_goodpri": "", "syslog_badpri": "",
+	}
+	logServers := make(map[string]struct{})
+	for _, row := range rows[1:] {
+		scope, binding, name, operator, value := row[0], row[1], row[2], row[3], row[4]
+		if _, scalar := settings[name]; !scalar && name != "log_servers" {
+			continue
+		}
+		if scope != "defaults" {
+			return unavailableResult(result, fmt.Sprintf("Sudo logging depends on scoped Defaults for %s binding %q.", scope, binding))
+		}
+		if name != "log_servers" {
+			settings[name] = value
+			continue
+		}
+		switch operator {
+		case "=":
+			clear(logServers)
+			if value == "false" {
+				continue
+			}
+			fallthrough
+		case "+=":
+			for _, server := range strings.Fields(value) {
+				logServers[server] = struct{}{}
+			}
+		case "-=":
+			for _, server := range strings.Fields(value) {
+				delete(logServers, server)
+			}
+		default:
+			return unavailableResult(result, "cvtsudoers returned an unsupported operator for log_servers.")
+		}
+	}
+
+	var missingLocal []string
+	if logfile := settings["logfile"]; logfile == "" || logfile == "false" {
+		if settings["syslog"] == "false" {
+			missingLocal = append(missingLocal, "syslog and logfile")
+		} else {
+			for _, name := range []string{"syslog_goodpri", "syslog_badpri"} {
+				switch strings.ToLower(settings[name]) {
+				case "false", "none":
+					missingLocal = append(missingLocal, name)
+				}
+			}
+		}
+	}
+
+	var disabled []string
+	for _, name := range []string{"log_allowed", "log_denied"} {
+		if settings[name] == "false" {
+			disabled = append(disabled, name)
+		}
+	}
+	if len(logServers) == 0 {
+		disabled = append(disabled, missingLocal...)
+	} else if len(disabled) == 0 && len(missingLocal) > 0 {
+		return unavailableResult(result, "Local sudo logging destinations are disabled for at least one event class and the remote destination could not be verified.")
+	}
+	if len(disabled) > 0 {
+		result.Status = Failed
+		result.Summary = "Classic sudo event logging is disabled by Defaults for " + strings.Join(disabled, ", ") + "."
+		result.Evidence = map[string]any{"disabled": disabled}
+		return result
+	}
+	result.Status = Passed
+	result.Summary = "Classic sudo event logging is configured"
+	return result
 }
 
 func checkFailedSystemdUnits(adapter execx.Adapter) CheckResult {

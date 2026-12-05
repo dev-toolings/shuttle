@@ -11,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 	"gopkg.in/yaml.v3"
 )
 
@@ -91,7 +93,12 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 	// now cut the session while the helper is still working, report a failed
 	// promotion for a deploy that succeeded, and leave the helper holding the
 	// application's executor lock for the retry to queue behind.
-	client.SetOperationTimeout(rootHelperOperationTimeout(cfg.Deploy.PromotionSLOSeconds))
+	timeout := rootHelperOperationTimeout(cfg.Deploy.PromotionSLOSeconds)
+	if hook := cfg.Deploy.PreDeploy; hook != nil {
+		// stack-apply now owns the preparation and migration waits as well.
+		timeout += 5*time.Minute + time.Duration(hook.TimeoutSeconds)*time.Second + 30*time.Second
+	}
+	client.SetOperationTimeout(timeout)
 	// The signing identity is loaded before the stack is generated, not after,
 	// because the host backend cannot name the secret objects its stack mounts
 	// until the helper has told it which version of each value the VPS holds —
@@ -134,9 +141,6 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 			return "", err
 		}
 	}
-	if err := runPreDeployHook(cfg, client, identity, privateKey, operationID, images, manifest, parsed); err != nil {
-		return "", err
-	}
 	stackConfig := *cfg
 	stackConfig.Secrets.Items = applicationSecretItems(cfg)
 	if manifest.Hashvault != nil {
@@ -157,6 +161,9 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 	// the registry volume, and only a signed figure may authorise it to delete
 	// registry content to get back under that cap.
 	plan, err := rootplan.NewStackAction("stack-apply", cfg.App, rootplan.PayloadDigest([]byte(stack)), cfg.Deploy.PromotionSLOSeconds, cfg.Retention.RegistryCacheBytes(), identity.OperatorKeyFingerprint, identity.HostKeyFingerprint, time.Now(), 5*time.Minute, cfg.ResolvedInfrastructure["registry"])
+	if hook := cfg.Deploy.PreDeploy; err == nil && hook != nil {
+		plan, err = rootplan.WithPreDeploy(plan, hook.Service, hook.Command, hook.TimeoutSeconds)
+	}
 	if err == nil {
 		plan, err = bindOperationPlan(plan, operationID, "deploy", cfg.App)
 	}
@@ -170,6 +177,18 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 	if err != nil {
 		return "", err
 	}
+	err = applySwarmPromotion(cfg, operation, func() ssh.Result {
+		return client.RunWithStdin("sudo -n /usr/local/libexec/shuttle-root apply", envelope)
+	}, func() error {
+		return runReadyProbe(cfg, client, identity, privateKey, operationID)
+	}, outcomeOut...)
+	if err != nil {
+		return "", err
+	}
+	return stack, nil
+}
+
+func applySwarmPromotion(cfg *config.Config, operation *remoteOperation, apply func() ssh.Result, ready func() error, outcomeOut ...*promotionOutcome) error {
 	// Marked here, right before the signed plan leaves the client, and not
 	// earlier: a failure while loading the identity, rendering, validating or
 	// signing the stack never reached the helper and must still end through
@@ -177,18 +196,24 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 	if operation != nil {
 		operation.promotionAttempted = true
 	}
-	result := client.RunWithStdin("sudo -n /usr/local/libexec/shuttle-root apply", envelope)
+	result := apply()
 	if result.Code != 0 {
-		return "", stackPromotionError(result.Stderr)
+		if operation != nil && cfg.Deploy.PreDeploy != nil {
+			operation.knownOutcomeReason, operation.knownOutcome = knownRunOutcomeReason(result.Stderr)
+		}
+		return stackPromotionError(result.Stderr)
+	}
+	if operation != nil {
+		operation.promotion = "applied-unverified"
 	}
 	if len(outcomeOut) > 0 && outcomeOut[0] != nil {
 		*outcomeOut[0] = promotionOutcomeFromPromoteResponse(result.Stdout)
 	}
 	reportRootHelperWarnings(result.Stderr)
-	if err := runReadyProbe(cfg, client, identity, privateKey, operationID); err != nil {
-		return "", err
+	if err := ready(); err != nil {
+		return fmt.Errorf("%w, %s", err, submitRecoveryRollbackWithinOperation(cfg, operation))
 	}
-	return stack, nil
+	return nil
 }
 
 // stackPromoteResponse is what the helper prints on stdout after a successful
@@ -400,7 +425,7 @@ func secureStack(body string, cfg *config.Config, webPort string) (string, error
 						// The application's own role is the one already mounted
 						// above; a second secret for it would be a second password
 						// for the same login.
-						if role.Name == config.DerivedDatabaseIdentifier(cfg.App) {
+						if role.Name == appname.PostgresIdentifier(cfg.App) {
 							continue
 						}
 						roleSecret, err := checkedManagedRoleSecretName(cfg.App, role.Name)

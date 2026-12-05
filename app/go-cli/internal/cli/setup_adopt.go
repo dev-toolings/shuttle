@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/shell"
@@ -83,7 +84,7 @@ const (
 // is embedded in the marker path, even though config.Load already refused
 // anything else. The helper boundary re-validates what the CLI validated; the
 // same rule applies to a value the CLI is about to turn into a remote path.
-var adoptionAppNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var adoptionAppNamePattern = regexp.MustCompile("^" + appname.Pattern + "$")
 
 // adoptionUserPattern is the login accepted at first contact under --adopt. The
 // value checked here is the exact value handed to the SSH client and to the

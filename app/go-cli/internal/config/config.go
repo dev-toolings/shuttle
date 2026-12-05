@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"github.com/dev-toolings/shuttle/app/go-cli/internal/bay"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/bay"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1504,7 +1505,7 @@ func applyDefaults(cfg *Config) {
 	}
 }
 
-var appNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var appNamePattern = regexp.MustCompile("^" + appname.Pattern + "$")
 
 func validate(cfg *Config) error {
 	if cfg.Bay != nil {
@@ -1736,7 +1737,7 @@ func validate(cfg *Config) error {
 		if cfg.Deploy.Strategy != "swarm" {
 			return errors.New("secrets.backend: hashvault requires deploy.strategy: swarm; use hashvault prepare/render hooks for other strategies")
 		}
-		if cfg.Secrets.Hashvault.Target == "" || !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`).MatchString(cfg.Secrets.Hashvault.Target) {
+		if !appNamePattern.MatchString(cfg.Secrets.Hashvault.Target) {
 			return errors.New("secrets.hashvault.target must name a registered target")
 		}
 		if cfg.Secrets.Hashvault.Manifest == "" {

@@ -1,5 +1,50 @@
 # Shuttle: active changes
 
+## Audit fixes: secrets, PostgreSQL, deploy hooks and rollback
+
+- Breaking: native PostgreSQL hosts need `database.backup.recipient`, an age
+  X25519 public key. The backup timer now writes `*.sql.gz.age` archives
+  through the installed helper and removes the former plaintext `*.sql.gz`
+  dumps after the first durable encrypted one. `setup` and `infra recreate`
+  refuse a native PostgreSQL host without it. See [backups](docs/backups.md).
+- Breaking: a pre-deploy hook is derived by the helper from the signed rendered
+  stack (environment, secrets, credentials, limits and security options), after
+  a journaled step that creates the application networks and the managed
+  database. A first release with a migration hook now succeeds, and a retry
+  resumes. Update the CLI and the root helper together: a deploy with a hook
+  refuses an older helper before reserving anything.
+- With a pre-deploy hook, the helper validates the signed stack with
+  `docker stack config` before preparing resources or running the hook, so a
+  stack Docker would reject never runs its migration.
+- PostgreSQL role passwords go to `psql` through stdin, never through process
+  arguments. `setup` keeps the other rules of `pg_hba.conf` and manages one
+  block: it appends a new block at the end of the file or replaces the existing
+  one in place. It refuses, without changing anything, an
+  earlier rule that would shadow Shuttle's access.
+- A failed post-deploy ready probe restores the previous release. A rejected
+  Caddy reload restores the previous route fragment.
+- Existing-stack upgrades wait until running tasks use the manifest digests
+  (Swarm jobs included, with their retries) and honor `timeout_seconds` when
+  every image is reused.
+- The build-context secret check reads the ignore file of the Dockerfile
+  actually built. Application stacks can no longer mount the shared Caddy
+  certificate volumes. Concurrent secret-store writes no longer lose an update.
+- Application names that start with a digit are accepted everywhere;
+  PostgreSQL identifiers for them start with `app_`.
+- Releases cross-compile every target without CGO.
+- Bay releases a preview's superseded image on update, after draining its
+  services, unless another preview still deploys it.
+
+## Doctor checks the CPU load and sudo logging
+
+- `shuttle doctor` adds `system.cpu_load_high`, which fails when the 15-minute
+  load average reaches one per core, and `security.sudo_logging_disabled`,
+  which reads the policy through sudo's own `cvtsudoers` and fails when global
+  Defaults leave sudo events with no local destination. It reports Skipped
+  under sudo-rs, on any diagnostic, or when scoped Defaults touch logging. Both come from a
+  comparison with [nuver-labs/vps-audit](https://github.com/nuver-labs/vps-audit),
+  now listed in the [check catalog](docs/check-catalog.md).
+
 ## Deploy history
 
 - `shuttle deploy` writes one summary per real deploy to
@@ -9,13 +54,22 @@
 
 ## Branch previews on a single development host
 
-- Adopt an existing Proxmox service LXC without applying the new-host
-  bootstrap. Check its local backends before enabling the broker and allow
-  a separate PostgreSQL port and a lower shared preview quota.
+- Name preview hosts `<branch>-<key>-preview.<domain>` and
+  `api-<branch>-<key>-preview.<domain>`, one label below the policy domain,
+  so a single-level wildcard certificate such as Cloudflare's free edge
+  certificate covers them behind a tunnel. Remove every preview with `shuttle bay down`
+  before upgrading: a recorded preview with the former name stops Bay.
 
-- Allocate branch-owned PostgreSQL, Redis, RabbitMQ and Meilisearch resources
-  on a private shared Proxmox LXC. Converge optional workers with their API and
-  verify infrastructure cleanup through the existing Bay down and GC paths.
+- Run each preview's Redis, RabbitMQ and Meilisearch as tasks of its own
+  stack, on its private overlay, with images pinned by digest and a fixed
+  budget per service. The database stays on the host's native PostgreSQL.
+  This replaces the shared Proxmox LXC broker, its adoption mode and its SSH
+  link: one development VM now holds a whole preview, and `down` removes it.
+
+- Delete a preview's images on `down` and `gc` unless another preview of the
+  project deploys them, then reclaim their registry blobs when no other
+  operation runs. The disk now grows with live previews only, and an `up`
+  of removed inputs rebuilds from the layer cache.
 
 - Keep the latest reusable Bay layers per component in the VPS registry. Add
   `shuttle bay cache status` and `shuttle bay cache prune --yes` for the shared

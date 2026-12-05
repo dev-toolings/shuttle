@@ -35,10 +35,10 @@ func TestRootStackObjectsChecksOwnershipAndSharedVolumes(t *testing.T) {
 		name := args[len(args)-1]
 		switch args[0] {
 		case "service":
-			return `[{"Type":"volume","Source":"legacy_certs","Target":"/data"}]`, nil
+			return `[{"Type":"volume","Source":"demo_adopted_certs","Target":"/data"},{"Type":"volume","Source":"legacy_certs","Target":"/config"}]`, nil
 		case "volume":
 			switch name {
-			case "demo_data", "shuttle-edge_shuttle_caddy_data", "legacy_certs":
+			case "demo_data", "shuttle-edge_shuttle_caddy_data", "shuttle-edge_shuttle_caddy_config", "legacy_certs", "demo_adopted_certs":
 				return `{"Driver":"local","Options":{},"Labels":{}}`, nil
 			case "demo_stolen":
 				return `{"Driver":"local","Options":{},"Labels":{"dev.shuttle.owner":"other"}}`, nil
@@ -63,8 +63,10 @@ func TestRootStackObjectsChecksOwnershipAndSharedVolumes(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, stack, rejected string }{
 		{"app volume", "volumes:\n  data: {name: demo_data}\n", ""},
-		{"edge volume", "volumes:\n  data: {external: true, name: shuttle-edge_shuttle_caddy_data}\n", ""},
-		{"adopted certificate volume", "volumes:\n  data: {external: true, name: legacy_certs}\n", ""},
+		{"edge data volume", "volumes:\n  data: {external: true, name: shuttle-edge_shuttle_caddy_data}\n", "shuttle-edge_shuttle_caddy_data"},
+		{"edge config volume", "volumes:\n  shuttle-edge_shuttle_caddy_config: {external: true}\n", "shuttle-edge_shuttle_caddy_config"},
+		{"adopted certificate volume", "volumes:\n  data: {external: true, name: legacy_certs}\n", "legacy_certs"},
+		{"adopted volume with app prefix", "volumes:\n  data: {external: {name: demo_adopted_certs}}\n", "demo_adopted_certs"},
 		{"foreign volume", "volumes:\n  data: {external: true, name: other_data}\n", "other_data"},
 		{"foreign labelled volume", "volumes:\n  data: {name: demo_stolen}\n", "demo_stolen"},
 		{"plugin volume", "volumes:\n  data: {external: true, name: demo_plugin}\n", "demo_plugin"},

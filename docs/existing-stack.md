@@ -9,9 +9,12 @@ and digest-pinned manifest preserve the identities needed by rollback.
 
 The declared `apply` executable receives `{{manifest}}` and `{{version}}` as
 quoted arguments. It must own backups, migrations, health checks, persistence and
-rollback. Shuttle verifies every declared service runs the resolved image digest
-after that command succeeds. An SSH failure during apply leaves an uncertain
-platform outcome: inspect the platform's recovery state before retrying.
+rollback. After apply succeeds, Shuttle waits for each declared service to have
+its desired number of running tasks on the manifest digest and for old tasks
+to stop. A service scaled to zero must have the manifest digest in its service
+spec and no running tasks. Release cleanup starts only after verification
+succeeds. An SSH failure during apply leaves an uncertain platform outcome:
+inspect the platform's recovery state before retrying.
 
 This mode neither runs setup nor renders a replacement stack. It changes no
 PostgreSQL installation, host mounts, edge configuration or signed-helper policy.
@@ -35,7 +38,9 @@ unknown fields. Version 1 requires:
 - `verify_image`: optional local argument array, with `{{image}}` substituted.
   A project can use this for its own artifact acceptance policy. No scanner is
   selected implicitly.
-- `timeout_seconds`: remote transfer/apply budget, 30 to 3600 (default 900).
+- `timeout_seconds`: time allowed for apply and, separately, for task
+  convergence, 30 to 3600 seconds (default 900). Apply uses this timeout even
+  when every image is reused. The image transfer timeout depends on the archive size.
 - `retention.build_cache`: maximum size of the persistent local BuildKit cache,
   default `20GB`.
 - `retention.keep_releases`: number of releases retained per published repository,

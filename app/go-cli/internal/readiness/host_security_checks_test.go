@@ -215,3 +215,95 @@ func TestDockerGatewayMTUMustFitTheDefaultRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestSudoLoggingUsesClassicSudoDefaults(t *testing.T) {
+	const header = "defaults_type,binding,name,operator,value\n"
+	const classic = "Sudo version 1.9.17p2\nSudoers policy plugin version 1.9.17p2\n"
+	const plainTools = "/usr/sbin/visudo\n/usr/bin/cvtsudoers\n"
+	const wsTools = "/usr/sbin/visudo.ws\n/usr/bin/cvtsudoers.ws\n"
+
+	for _, tc := range []struct {
+		name      string
+		version   execx.Result
+		tools     execx.Result
+		visudo    execx.Result
+		converter execx.Result
+		probes    int
+		want      Status
+		summary   string
+	}{
+		{name: "classic defaults", converter: execx.Result{Stdout: header + "defaults,,env_reset,=,true\n"}, probes: 4, want: Passed, summary: "Classic sudo event logging is configured"},
+		{name: "global destinations disabled", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,logfile,=,false\n"}, probes: 4, want: Failed},
+		{name: "scoped disable", converter: execx.Result{Stdout: header + "user,deploy,syslog,=,false\n"}, probes: 4, want: Skipped, summary: `user binding "deploy"`},
+		{name: "scoped enable", converter: execx.Result{Stdout: header + "command,\"/bin/echo, /bin/true\",log_servers,+=,log.example.test\n"}, probes: 4, want: Skipped, summary: `command binding "/bin/echo, /bin/true"`},
+		{name: "sudo-rs", version: execx.Result{Stdout: "sudo-rs 0.2.9\n"}, probes: 1, want: Skipped, summary: "sudo-rs or unknown sudo implementation: logging is not configured through classic Defaults"},
+		{name: "unknown first line", version: execx.Result{Stdout: "unknown sudo\n" + classic}, probes: 1, want: Skipped},
+		{name: "sudo version stderr", version: execx.Result{Stdout: classic, Stderr: "\n"}, probes: 1, want: Skipped, summary: "sudo -V"},
+		{name: "missing converter", tools: execx.Result{ExitCode: 127, Stdout: "/usr/sbin/visudo\n"}, probes: 2, want: Skipped},
+		{name: "ws binaries", tools: execx.Result{Stdout: wsTools}, converter: execx.Result{Stdout: header}, probes: 4, want: Passed},
+		{name: "visudo rejects policy", visudo: execx.Result{ExitCode: 1}, probes: 3, want: Skipped, summary: "visudo -c"},
+		{name: "visudo warns with exit zero", visudo: execx.Result{Stdout: "/etc/sudoers: parsed OK\n", Stderr: "Warning: unused User_Alias\n"}, probes: 3, want: Skipped, summary: "visudo -c"},
+		{name: "converter stderr", converter: execx.Result{Stdout: header, Stderr: "\n"}, probes: 4, want: Skipped},
+		{name: "converter failure", converter: execx.Result{ExitCode: 1, Stdout: header}, probes: 4, want: Skipped},
+		{name: "converter timeout", converter: execx.Result{ExitCode: 124}, probes: 4, want: Skipped},
+		{name: "incorrect CSV header", converter: execx.Result{Stdout: "type,binding,name,operator,value\n"}, probes: 4, want: Skipped, summary: "malformed Defaults CSV"},
+		{name: "truncated CSV row", converter: execx.Result{Stdout: header + "defaults,,syslog,=\n"}, probes: 4, want: Skipped},
+		// cvtsudoers emits only the global !syslog when the next physical line
+		// continues a #1000 user rule and looks like a Defaults directive.
+		{name: "numeric user continuation", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\n"}, probes: 4, want: Failed},
+		{name: "last global value wins", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,syslog,=,auth\n"}, probes: 4, want: Passed},
+		{name: "local logfile", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,logfile,=,/var/log/sudo.log\n"}, probes: 4, want: Passed},
+		{name: "remote destination only", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,log_servers,=,log.example.test\n"}, probes: 4, want: Skipped, summary: "remote destination"},
+		{name: "all remote destinations removed", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,log_servers,=,a\ndefaults,,log_servers,-=,a\n"}, probes: 4, want: Failed},
+		{name: "appended remote destination remains", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,log_servers,=,a b\ndefaults,,log_servers,+=,c\ndefaults,,log_servers,-=,a b\n"}, probes: 4, want: Skipped, summary: "remote destination"},
+		{name: "append preserves original remote destination", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,log_servers,=,a\ndefaults,,log_servers,+=,b\ndefaults,,log_servers,-=,b\n"}, probes: 4, want: Skipped, summary: "remote destination"},
+		{name: "remote destinations replaced", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,log_servers,+=,a\ndefaults,,log_servers,=,b\ndefaults,,log_servers,-=,b\n"}, probes: 4, want: Failed},
+		{name: "allowed events disabled", converter: execx.Result{Stdout: header + "defaults,,log_allowed,=,false\n"}, probes: 4, want: Failed, summary: "log_allowed"},
+		{name: "denied events disabled with logfile", converter: execx.Result{Stdout: header + "defaults,,log_denied,=,false\ndefaults,,logfile,=,/var/log/sudo.log\n"}, probes: 4, want: Failed, summary: "log_denied"},
+		{name: "success priority disabled", converter: execx.Result{Stdout: header + "defaults,,syslog_goodpri,=,none\n"}, probes: 4, want: Failed, summary: "syslog_goodpri"},
+		{name: "success priority disabled with logfile", converter: execx.Result{Stdout: header + "defaults,,syslog_goodpri,=,none\ndefaults,,logfile,=,/var/log/sudo.log\n"}, probes: 4, want: Passed},
+		{name: "denial priority disabled", converter: execx.Result{Stdout: header + "defaults,,syslog_badpri,=,false\n"}, probes: 4, want: Failed, summary: "syslog_badpri"},
+		{name: "denial priority disabled with logfile", converter: execx.Result{Stdout: header + "defaults,,syslog_badpri,=,false\ndefaults,,logfile,=,/var/log/sudo.log\n"}, probes: 4, want: Passed},
+		{name: "successful events have only a remote destination", converter: execx.Result{Stdout: header + "defaults,,syslog_goodpri,=,none\ndefaults,,log_servers,=,a\n"}, probes: 4, want: Skipped, summary: "remote destination"},
+		{name: "allowed events disabled with remote destination", converter: execx.Result{Stdout: header + "defaults,,syslog,=,false\ndefaults,,log_servers,=,a\ndefaults,,log_allowed,=,false\n"}, probes: 4, want: Failed, summary: "log_allowed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			version, toolPaths := tc.version, tc.tools
+			if version == (execx.Result{}) {
+				version.Stdout = classic
+			}
+			if toolPaths == (execx.Result{}) {
+				toolPaths.Stdout = plainTools
+			}
+			visudo, converter := "/usr/sbin/visudo", "/usr/bin/cvtsudoers"
+			if toolPaths.Stdout == wsTools {
+				visudo, converter = visudo+".ws", converter+".ws"
+			}
+			commands := []string{
+				"LC_ALL=C /usr/bin/sudo -V",
+				"for tool in /usr/sbin/visudo /usr/bin/cvtsudoers; do",
+				"LC_ALL=C exec " + visudo + " -c",
+				"LC_ALL=C exec " + converter + " -c /dev/null -i sudoers -f csv -d all -s aliases,privileges /etc/sudoers",
+			}
+			responses := []execx.Result{version, toolPaths, tc.visudo, tc.converter}
+			probes := 0
+			adapter := scriptedAdapter{respond: func(command string) execx.Result {
+				if probes >= tc.probes {
+					t.Fatalf("unexpected probe: %s", command)
+				}
+				if firstLine, _, _ := strings.Cut(command, "\n"); firstLine != commands[probes] {
+					t.Fatalf("probe %d: want %q, got %q", probes+1, commands[probes], command)
+				}
+				response := responses[probes]
+				probes++
+				return response
+			}}
+			got := evaluateCheck(adapter, checkSudoLogging)
+			if probes != tc.probes || got.Status != tc.want || got.Severity != Medium ||
+				!strings.Contains(got.Summary, tc.summary) ||
+				(tc.want == Skipped && got.SkipReason != EvidenceUnavailable) {
+				t.Fatalf("want %d probes and %s at Medium with %q, got %d probes and %+v", tc.probes, tc.want, tc.summary, probes, got)
+			}
+		})
+	}
+}

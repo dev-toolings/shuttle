@@ -14,10 +14,10 @@ func (unavailableAdapter) Run(string, time.Duration) execx.Result {
 	return execx.Result{ExitCode: 1}
 }
 
-func TestFullProfileContainsExactly73Checks(t *testing.T) {
+func TestFullProfileContainsExactly75Checks(t *testing.T) {
 	report := RunWithConfig(unavailableAdapter{}, "test", []string{"all"}, EmptyConfig(), "")
-	if len(report.Checks) != 73 {
-		t.Fatalf("check catalog requires exactly 73 active checks, got %d", len(report.Checks))
+	if len(report.Checks) != 75 {
+		t.Fatalf("check catalog requires exactly 75 active checks, got %d", len(report.Checks))
 	}
 	seen := make(map[string]struct{}, len(report.Checks))
 	for _, check := range report.Checks {
@@ -35,8 +35,8 @@ func TestRunWithConfigProgressReportsEveryCheck(t *testing.T) {
 		count++
 		lastDone, lastTotal = done, total
 	})
-	if count != 73 || lastDone != 73 || lastTotal != 73 {
-		t.Fatalf("progress = count %d, last %d/%d; want 73 callbacks ending at 73/73", count, lastDone, lastTotal)
+	if count != 75 || lastDone != 75 || lastTotal != 75 {
+		t.Fatalf("progress = count %d, last %d/%d; want 75 callbacks ending at 75/75", count, lastDone, lastTotal)
 	}
 }
 

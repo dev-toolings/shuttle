@@ -85,6 +85,25 @@ func TestBaySourcesAreTheResolvedTree(t *testing.T) {
 		t.Fatal("treated unavailable git as absence")
 	}
 }
+
+func TestBayNamesAcceptDigitLeadingApplication(t *testing.T) {
+	request := Request{Action: "ls", Project: "2026-api"}
+	if err := request.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := Names(request.Project, "repo", "feature/example", "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(identity.Stack, "2026-api-p-") || !strings.HasPrefix(identity.Database, "app_2026_api_p_") {
+		t.Fatalf("unexpected preview names: %+v", identity)
+	}
+	request.Project = "2026-api-"
+	if err := request.Validate(); err == nil {
+		t.Fatal("accepted a trailing hyphen in a Bay image repository component")
+	}
+}
+
 func TestBayNamesAndRefSyntax(t *testing.T) {
 	seen := map[string]bool{}
 	for _, b := range []string{"feature/a", "feature-a", "Feature/A", "é", "a" + strings.Repeat("b", 190)} {
@@ -93,6 +112,12 @@ func TestBayNamesAndRefSyntax(t *testing.T) {
 			t.Fatalf("%s: %#v %v", b, n, e)
 		}
 		seen[n.Stack] = true
+		// A single-level wildcard certificate must cover both preview hosts.
+		for _, host := range []string{n.Host, n.APIHost} {
+			if label, rest, _ := strings.Cut(host, "."); rest != "example.test" || !strings.HasSuffix(label, "-preview") {
+				t.Fatalf("%s: host %s is not one label below the domain", b, host)
+			}
+		}
 	}
 	for _, b := range []string{"foo..bar", "HEAD", "-b", "foo/.bar", "main@{1}", "a:b", "x.lock", "feat//a", "a\nb"} {
 		if ValidBranch(b) {

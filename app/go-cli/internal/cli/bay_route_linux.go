@@ -116,22 +116,8 @@ func readBayActiveHosts(ctx context.Context) ([]string, error) {
 	return caddyEffectiveSiteHosts([]byte(out))
 }
 
-// applyBayFragment leaves the candidate out of the import tree after a
-// rejected reload. The ledger contains both versions until recovery confirms
-// the active edge accepted the old or the new configuration.
 func applyBayFragment(before, after string, write func(string) error, reload func() error) error {
-	if e := write(after); e != nil {
-		// A rename can succeed before a directory fsync fails.
-		return errors.Join(e, write(before))
-	}
-	if e := reload(); e != nil {
-		restoreErr := write(before)
-		if restoreErr == nil {
-			restoreErr = reload()
-		}
-		return errors.Join(e, restoreErr)
-	}
-	return nil
+	return applyCaddyFragment(func() error { return write(after) }, func() error { return write(before) }, reload)
 }
 func (h bayHost) route(ctx context.Context, r *bayRecord, desired string) error {
 	return bayShared(func() error {

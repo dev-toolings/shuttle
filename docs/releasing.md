@@ -59,9 +59,11 @@ updates.
 ## Local builds
 
 `make build` (`scripts/build-go.sh`) cross-compiles every target into `dist/`
-without tagging anything. It takes the version from `SHUTTLE_VERSION`, falls
-back to `git describe --tags --always --dirty`, and finally to `dev`. Use it to
-test the build matrix before a real release.
+without tagging anything. The CLI targets use `CGO_ENABLED=0`, so a Linux or
+macOS workstation can build the full matrix without a C cross-compiler. It
+takes the version from `SHUTTLE_VERSION`, falls back to
+`git describe --tags --always --dirty`, and finally to `dev`. Use it to test the
+build matrix before a real release.
 
 ## Manifest signature
 

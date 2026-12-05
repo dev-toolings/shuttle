@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"gopkg.in/yaml.v3"
 )
 
@@ -162,13 +163,16 @@ var (
 	removalRoleExists     = postgresRoleExists
 )
 
+var postgresPasswordCommand = exec.Command
+
 // runPostgresPasswordStatement executes a statement that carries a credential.
 // Its output is deliberately dropped: psql echoes the failing statement, and a
 // password in an error message is a password in the deploy log.
 func runPostgresPasswordStatement(action, identifier, statement string) error {
-	command := exec.Command("/usr/sbin/runuser", "-u", "postgres", "--", "/usr/bin/psql", "-v", "ON_ERROR_STOP=1", "-c", statement)
+	command := postgresPasswordCommand("/usr/sbin/runuser", "-u", "postgres", "--", "/usr/bin/psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "-")
 	command.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
-	if _, err := command.CombinedOutput(); err != nil {
+	command.Stdin = strings.NewReader(statement + ";\n")
+	if err := command.Run(); err != nil {
 		return fmt.Errorf("%s PostgreSQL role %s failed", action, identifier)
 	}
 	return nil
@@ -230,7 +234,7 @@ func ensureNativePostgres(app string, payload []byte) error {
 	if name == "" || fmt.Sprint(labels[managedPostgresLabel]) != "true" {
 		return nil
 	}
-	identifier := strings.ReplaceAll(app, "-", "_")
+	identifier := appname.PostgresIdentifier(app)
 	if !rootPostgresIdentifier.MatchString(identifier) {
 		return errors.New("derived PostgreSQL identifier is invalid")
 	}
@@ -386,7 +390,7 @@ func preflightManagedPostgresOwnershipAt(stateRoot, app string, payload []byte) 
 	if name == "" || fmt.Sprint(labels[managedPostgresLabel]) != "true" {
 		return nil
 	}
-	identifier := strings.ReplaceAll(app, "-", "_")
+	identifier := appname.PostgresIdentifier(app)
 	if !rootPostgresIdentifier.MatchString(identifier) {
 		return errors.New("derived PostgreSQL identifier is invalid")
 	}
@@ -568,7 +572,7 @@ func postgresObjectOIDContext(ctx context.Context, kind, name string) (string, b
 }
 
 func planPostgresRemovalWithProbes(stateRoot, app string, postgresInstalled bool, roleExists, databaseExists func(string) (bool, error)) (postgresRemoval, error) {
-	identifier := strings.ReplaceAll(app, "-", "_")
+	identifier := appname.PostgresIdentifier(app)
 	if !rootPostgresIdentifier.MatchString(identifier) {
 		return postgresRemoval{}, errors.New("derived PostgreSQL identifier is invalid")
 	}
@@ -723,7 +727,7 @@ type postgresCredentialSelection struct {
 // postgresCredentialsToKeep selects credentials by PostgreSQL ownership
 // outcome, not by the stack file or by a possibly stale password file.
 func postgresCredentialsToKeep(app string, removal postgresRemoval, withheld []string, remainder postgresLedger) postgresCredentialSelection {
-	identifier := strings.ReplaceAll(app, "-", "_")
+	identifier := appname.PostgresIdentifier(app)
 	knownRoles := map[string]bool{identifier: true}
 	keptRoles := map[string]bool{}
 	for _, role := range removal.Roles {
@@ -769,7 +773,7 @@ func filterPostgresSecretsFromOwned(owned []string, app string, removal postgres
 		protected[managedRoleSecretName(app, role)] = true
 	}
 	for _, object := range removal.Kept {
-		if object.Kind == "role" && object.Name != strings.ReplaceAll(app, "-", "_") {
+		if object.Kind == "role" && object.Name != appname.PostgresIdentifier(app) {
 			protected[managedRoleSecretName(app, object.Name)] = true
 		}
 	}

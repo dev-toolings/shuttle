@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/backup"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
@@ -309,7 +310,7 @@ def ensure_scheduled(identifier,record,intent,path):
 def step(request):
  identifier=request['id']
  if not re.fullmatch(r'(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})',identifier):raise RuntimeError('invalid reboot operation id')
- if not re.fullmatch('[a-z][a-z0-9-]{0,62}',request['app']):raise RuntimeError('invalid reboot application')
+ if not re.fullmatch('` + appname.Pattern + `',request['app']):raise RuntimeError('invalid reboot application')
  for key in ('owner','host'):
   if not re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}',request[key]):raise RuntimeError('invalid reboot identity')
  action=request['action'];ROOT.mkdir(parents=True,exist_ok=True,mode=0o700)

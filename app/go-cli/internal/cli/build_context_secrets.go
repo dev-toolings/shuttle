@@ -107,15 +107,12 @@ func secretLikeContextPath(file string) bool {
 }
 
 // readBuildIgnorePatterns returns the ignore file BuildKit applies: a
-// Dockerfile-specific `<Dockerfile>.dockerignore` wins over the context's
-// `.dockerignore`. No file means nothing is excluded.
+// Dockerfile-specific `<Dockerfile>.dockerignore` for the resolved Dockerfile
+// wins over the context's `.dockerignore`. No file means nothing is excluded.
 func readBuildIgnorePatterns(contextDir, dockerfile string) ([]string, error) {
 	candidates := []string{}
 	if dockerfile != "" {
 		candidates = append(candidates, dockerfile+".dockerignore")
-		if !filepath.IsAbs(dockerfile) {
-			candidates = append(candidates, filepath.Join(contextDir, dockerfile)+".dockerignore")
-		}
 	}
 	candidates = append(candidates, filepath.Join(contextDir, ".dockerignore"))
 	for _, candidate := range candidates {

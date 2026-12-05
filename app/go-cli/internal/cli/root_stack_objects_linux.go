@@ -20,6 +20,7 @@ func validateRootStackObjects(ctx context.Context, app string, payload []byte, r
 	if err := yaml.Unmarshal(payload, &doc); err != nil {
 		return fmt.Errorf("read stack objects: %w", err)
 	}
+	var edgeVolumes map[string]bool
 	for _, section := range []string{"volumes", "secrets"} {
 		keys, objects, err := rootStackObjects(doc, section)
 		if err != nil {
@@ -49,29 +50,12 @@ func validateRootStackObjects(ctx context.Context, app string, payload []byte, r
 			if !namedVolume.MatchString(name) {
 				return fmt.Errorf("%s %q has an invalid object name", kind, name)
 			}
-			shared := false
-			if kind == "volume" && !strings.HasPrefix(name, app+"_") {
-				// The running shared edge is authoritative for an adopted certificate
-				// volume; its name is not necessarily one Shuttle generated.
-				shared = name == "shuttle-edge_shuttle_caddy_data" || name == "shuttle-edge_shuttle_caddy_config"
-				if !shared {
-					edge, err := read(ctx, "service", "inspect", "--format", "{{json .Spec.TaskTemplate.ContainerSpec.Mounts}}", "shuttle-edge_caddy")
-					var mounts []struct {
-						Type   string
-						Source string
-						Target string
-					}
-					if err != nil || json.Unmarshal([]byte(edge), &mounts) != nil {
-						return fmt.Errorf("volume %s is outside application namespace", name)
-					}
-					for _, mount := range mounts {
-						if mount.Type == "volume" && mount.Source == name && (mount.Target == "/data" || mount.Target == "/config") {
-							shared = true
-						}
-					}
-					if !shared {
-						return fmt.Errorf("volume %s is outside application namespace", name)
-					}
+			if kind == "volume" {
+				if name == "shuttle-edge_shuttle_caddy_data" || name == "shuttle-edge_shuttle_caddy_config" {
+					return fmt.Errorf("volume %s is reserved for the shared edge", name)
+				}
+				if !strings.HasPrefix(name, app+"_") {
+					return fmt.Errorf("volume %s is outside application namespace", name)
 				}
 			}
 			out, err := read(ctx, kind, "inspect", "--format", "{{json .}}", name)
@@ -93,11 +77,33 @@ func validateRootStackObjects(ctx context.Context, app string, payload []byte, r
 				if volume.Driver != "local" || len(volume.Options) != 0 {
 					return fmt.Errorf("volume %s has an unsafe driver or options", name)
 				}
-				if owner := volume.Labels[shuttleOwnerLabel]; owner != "" && owner != app && !shared {
+				if owner := volume.Labels[shuttleOwnerLabel]; owner != "" && owner != app {
 					return fmt.Errorf("volume %s belongs to another application", name)
 				}
-				if owner := volume.Labels["com.docker.stack.namespace"]; owner != "" && owner != app && !shared {
+				if owner := volume.Labels["com.docker.stack.namespace"]; owner != "" && owner != app {
 					return fmt.Errorf("volume %s belongs to another application", name)
+				}
+				// An adopted Caddy volume can already have an application prefix.
+				if edgeVolumes == nil {
+					const edgeService = "shuttle-edge_caddy"
+					edge, err := read(ctx, "service", "inspect", "--format", "{{json .Spec.TaskTemplate.ContainerSpec.Mounts}}", edgeService)
+					var mounts []observedEdgeMount
+					if err != nil {
+						if !dockerObjectAbsent("service", edgeService, err.Error()) {
+							return fmt.Errorf("inspect shared edge volumes: %w", err)
+						}
+					} else if err := json.Unmarshal([]byte(edge), &mounts); err != nil {
+						return fmt.Errorf("inspect shared edge volumes: invalid response")
+					}
+					edgeVolumes = make(map[string]bool)
+					for _, mount := range mounts {
+						if mount.Type == "volume" && (mount.Target == "/data" || mount.Target == "/config") {
+							edgeVolumes[mount.Source] = true
+						}
+					}
+				}
+				if edgeVolumes[name] {
+					return fmt.Errorf("volume %s is reserved for the shared edge", name)
 				}
 			} else {
 				var secret struct {

@@ -13,8 +13,36 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 )
+
+func TestSetupRequiresPostgresBackupRecipientBeforeSSH(t *testing.T) {
+	withTempDir(t, func(dir string) {
+		init := newInitCommand()
+		init.SetOut(io.Discard)
+		init.SetArgs([]string{"--preset", "nextjs", "--app", "demo", "--domain", "demo.example.com", "--host", "203.0.113.10", "--force"})
+		if err := init.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "config.json")
+		publicKey, operatorKey := writeOperatorPublicKey(t), writeOperatorPublicKey(t)
+		for _, mode := range []string{"fresh", "adopt"} {
+			t.Run(mode, func(t *testing.T) {
+				cmd := newSetupCommand()
+				args := []string{"--config", path, "--target", "root@203.0.113.10:22", "--public-key", publicKey,
+					"--operator-user", "ops", "--operator-public-key", operatorKey, "--expected-host-key", "invalid-fingerprint", "--dry-run"}
+				if mode == "adopt" {
+					args = append(args, "--adopt")
+				}
+				cmd.SetArgs(args)
+				if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "database.backup.recipient") {
+					t.Fatalf("expected the missing recipient to be refused before SSH, got %v", err)
+				}
+			})
+		}
+	})
+}
 
 func TestPostgresBackupPublishesOnlyCompletePrivateArchives(t *testing.T) {
 	if runtime.GOOS != "linux" {
@@ -24,9 +52,20 @@ func TestPostgresBackupPublishesOnlyCompletePrivateArchives(t *testing.T) {
 	if err != nil {
 		t.Skip("gzip is required for the backup shell regression")
 	}
-	for _, failure := range []string{"", "dump", "compression"} {
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, failure := range []string{"", "dump", "compression", "corrupt-gzip", "recipient", "publish"} {
 		t.Run("failure="+failure, func(t *testing.T) {
 			dir, bin := t.TempDir(), t.TempDir()
+			retentionDir := t.TempDir()
+			writePostgresBackupTestHelper(t, bin)
+			if failure != "recipient" {
+				if err := os.WriteFile(filepath.Join(dir, ".recipient"), []byte(identity.Recipient().String()+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			old := filepath.Join(dir, "previous-valid.sql.gz")
 			var previous bytes.Buffer
 			writer := gzip.NewWriter(&previous)
@@ -41,13 +80,19 @@ printf '%s\n' 'synthetic SQL with private data'
 if [ "$SHUTTLE_BACKUP_FAILURE" = dump ]; then exit 42; fi
 `,
 				"gzip": fmt.Sprintf(`#!/bin/sh
-if [ "$SHUTTLE_BACKUP_FAILURE" = compression ] && [ "$1" = -9 ]; then
- cat >/dev/null
- printf 'incomplete archive'
- exit 43
+gzip=%q
+if [ "$1" = -9 ]; then
+  case "$SHUTTLE_BACKUP_FAILURE" in
+    compression) cat >/dev/null; exit 43 ;;
+    corrupt-gzip) "$gzip" "$@" | head -c -8; exit $? ;;
+  esac
 fi
-exec %q "$@"
+exec "$gzip" "$@"
 `, gzipPath),
+				"mv": `#!/bin/sh
+if [ "$SHUTTLE_BACKUP_FAILURE" = publish ]; then exit 44; fi
+exec /bin/mv "$@"
+`,
 				"date": "#!/bin/sh\nprintf '20260904T120000Z\\n'\n",
 			}
 			for name, body := range scripts {
@@ -55,8 +100,7 @@ exec %q "$@"
 					t.Fatal(err)
 				}
 			}
-			script := strings.Replace(postgresBackupScript, "dir=/var/backups/shuttle-postgres", "dir="+fmt.Sprintf("%q", dir), 1)
-			script = strings.Replace(script, "retention_dir=/etc/shuttle/postgres-backup.d", "retention_dir="+fmt.Sprintf("%q", filepath.Join(t.TempDir(), "retention")), 1)
+			script := postgresBackupTestScript(dir, retentionDir, bin)
 			runs := 1
 			if failure == "" {
 				runs = 2
@@ -68,19 +112,25 @@ exec %q "$@"
 				if (err != nil) != (failure != "") {
 					t.Fatalf("failure=%s err=%v output=%s", failure, err, output)
 				}
+				if failure == "recipient" && !strings.Contains(string(output), "database.backup.recipient") {
+					t.Fatalf("missing recipient message: %s", output)
+				}
 			}
 			original, err := os.ReadFile(old)
-			if err != nil || !bytes.Equal(original, previous.Bytes()) {
+			if failure == "" && !os.IsNotExist(err) {
+				t.Fatalf("old plaintext archive survived a successful backup: %v", err)
+			}
+			if failure != "" && (err != nil || !bytes.Equal(original, previous.Bytes())) {
 				t.Fatal("previous valid archive changed")
 			}
 			partial, _ := filepath.Glob(filepath.Join(dir, ".backup-*"))
 			if len(partial) != 0 {
 				t.Fatalf("partial archives leaked: %v", partial)
 			}
-			archives, _ := filepath.Glob(filepath.Join(dir, "*.sql.gz"))
-			want := 1
+			archives, _ := filepath.Glob(filepath.Join(dir, "*.sql.gz.age"))
+			want := 0
 			if failure == "" {
-				want = 3
+				want = 2
 			}
 			if len(archives) != want {
 				t.Fatalf("got %d archives, want %d", len(archives), want)
@@ -93,21 +143,21 @@ exec %q "$@"
 				if info.Mode().Perm() != 0600 {
 					t.Fatalf("archive permissions: %v", info.Mode())
 				}
-				if path == old {
-					continue
-				}
 				file, err := os.Open(path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				reader, err := gzip.NewReader(file)
+				defer file.Close()
+				decrypted, err := age.Decrypt(file, identity)
 				if err != nil {
-					file.Close()
+					t.Fatal(err)
+				}
+				reader, err := gzip.NewReader(decrypted)
+				if err != nil {
 					t.Fatal(err)
 				}
 				decoded, err := io.ReadAll(reader)
 				reader.Close()
-				file.Close()
 				if err != nil || string(decoded) != "synthetic SQL with private data\n" {
 					t.Fatalf("incomplete dump: %q %v", decoded, err)
 				}
@@ -116,12 +166,73 @@ exec %q "$@"
 	}
 }
 
+func TestPostgresSetupActivatesBackupAfterInstallingHelper(t *testing.T) {
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := adoptionApplyConfig(t)
+	cfg.Database.Backup.Recipient = identity.Recipient().String()
+	for _, stages := range [][]setupStage{
+		setupStages(cfg, 22, setupModeFresh),
+		adoptionSetupStages(cfg, 22, adoptionPrerequisiteFixture(t)),
+	} {
+		for _, stage := range stages {
+			start := strings.Index(stage.command, "systemctl start shuttle-postgres-backup.service")
+			startTimer := strings.Index(stage.command, "systemctl enable --now shuttle-postgres-backup.timer")
+			if stage.name != "runtime" {
+				if start >= 0 || startTimer >= 0 {
+					t.Fatalf("stage %s starts the backup before installing the helper", stage.name)
+				}
+				continue
+			}
+			helper := strings.LastIndex(stage.command, "install -o root -g root -m 0755 /tmp/shuttle-root /usr/local/libexec/shuttle-root")
+			key := strings.Index(stage.command, cfg.Database.Backup.Recipient)
+			if helper < 0 || key <= helper || start <= key || startTimer <= start {
+				t.Fatal("runtime must install the helper, set the recipient, then start the backup and timer")
+			}
+		}
+	}
+}
+
+func postgresBackupTestScript(dir, retentionDir, bin string) string {
+	return strings.NewReplacer("/var/backups/shuttle-postgres", dir, "/etc/shuttle/postgres-backup.d", retentionDir,
+		"/etc/shuttle/postgres-backup.recipient", filepath.Join(dir, ".recipient"),
+		"/usr/local/libexec/shuttle-root", filepath.Join(bin, "shuttle-root")).Replace(postgresBackupScript)
+}
+
+func writePostgresBackupTestHelper(t *testing.T, bin string) {
+	t.Helper()
+	path := filepath.Join(bin, "shuttle-root")
+	body := fmt.Sprintf("#!/bin/sh\nSHUTTLE_TEST_POSTGRES_ENCRYPT=1 exec %q -test.run=^TestPostgresBackupEncryptHelperProcess$ -- \"$@\"\n", os.Args[0])
+	if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPostgresBackupEncryptHelperProcess(t *testing.T) {
+	if os.Getenv("SHUTTLE_TEST_POSTGRES_ENCRYPT") != "1" {
+		return
+	}
+	cmd := NewRootHelperCommand()
+	cmd.SetArgs(os.Args[3:])
+	if err := cmd.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
 func TestPostgresBackupRetentionUsesLargestValidHostConfig(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the VPS backup script requires Linux flock and GNU find/xargs")
 	}
 	if _, err := exec.LookPath("gzip"); err != nil {
 		t.Skip("gzip is required for the backup shell regression")
+	}
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
 	}
 	tests := []struct {
 		name        string
@@ -152,13 +263,17 @@ func TestPostgresBackupRetentionUsesLargestValidHostConfig(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			writePostgresBackupTestHelper(t, bin)
+			if err := os.WriteFile(filepath.Join(backupDir, ".recipient"), []byte(identity.Recipient().String()+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
 			for name, body := range test.configs {
 				if err := os.WriteFile(filepath.Join(retentionDir, name), []byte(body), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			for i := 0; i < 10; i++ {
-				path := filepath.Join(backupDir, fmt.Sprintf("dump-%02d.sql.gz", i))
+				path := filepath.Join(backupDir, fmt.Sprintf("dump-%02d.sql.gz.age", i))
 				if err := os.WriteFile(path, []byte("old archive"), 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -181,8 +296,7 @@ func TestPostgresBackupRetentionUsesLargestValidHostConfig(t *testing.T) {
 				}
 			}
 
-			script := strings.Replace(postgresBackupScript, "dir=/var/backups/shuttle-postgres", "dir="+fmt.Sprintf("%q", backupDir), 1)
-			script = strings.Replace(script, "retention_dir=/etc/shuttle/postgres-backup.d", "retention_dir="+fmt.Sprintf("%q", retentionDir), 1)
+			script := postgresBackupTestScript(backupDir, retentionDir, bin)
 			cmd := exec.Command("bash", "-c", script)
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 			output, err := cmd.CombinedOutput()
@@ -193,7 +307,7 @@ func TestPostgresBackupRetentionUsesLargestValidHostConfig(t *testing.T) {
 				t.Fatalf("malformed warning=%t, want %t; output=%s", gotWarning, test.wantWarning, output)
 			}
 
-			archives, err := filepath.Glob(filepath.Join(backupDir, "*.sql.gz"))
+			archives, err := filepath.Glob(filepath.Join(backupDir, "*.sql.gz.age"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,7 +327,7 @@ func TestPostgresBackupRetentionUsesLargestValidHostConfig(t *testing.T) {
 				t.Fatalf("newest archive was not retained: %v", archives)
 			}
 			for i := 9; i >= 10-test.want+1; i-- {
-				name := fmt.Sprintf("dump-%02d.sql.gz", i)
+				name := fmt.Sprintf("dump-%02d.sql.gz.age", i)
 				if !kept[name] {
 					t.Fatalf("newest older archive %s was not retained: %v", name, archives)
 				}
@@ -228,7 +342,7 @@ func TestPostgresBackupRetentionUsesLargestValidHostConfig(t *testing.T) {
 }
 
 func TestPostgresBackupMigrationResumesWithoutReconfiguringDatabase(t *testing.T) {
-	for _, state := range []string{"legacy", "shipped", "current", "customized", "missing", "symlink"} {
+	for _, state := range []string{"legacy", "shipped", "plaintext", "current", "customized", "missing", "symlink"} {
 		t.Run(state, func(t *testing.T) {
 			dir := t.TempDir()
 			sbin := filepath.Join(dir, "sbin")
@@ -251,6 +365,9 @@ func TestPostgresBackupMigrationResumesWithoutReconfiguringDatabase(t *testing.T
 			before := legacyPostgresBackupScript
 			if state == "shipped" {
 				before = previousPostgresBackupScript
+			}
+			if state == "plaintext" {
+				before = plaintextPostgresBackupScript
 			}
 			if state == "current" {
 				before = postgresBackupScript
@@ -288,7 +405,7 @@ func TestPostgresBackupMigrationResumesWithoutReconfiguringDatabase(t *testing.T
 			script = strings.ReplaceAll(script, "chown root:root \"$retention_file\"", ":")
 			cmd := exec.Command("sh", "-c", script)
 			output, err := cmd.CombinedOutput()
-			success := state == "legacy" || state == "shipped" || state == "current"
+			success := state == "legacy" || state == "shipped" || state == "plaintext" || state == "current"
 			if (err == nil) != success {
 				t.Fatalf("state=%s err=%v output=%s", state, err, output)
 			}

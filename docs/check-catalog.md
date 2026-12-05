@@ -10,7 +10,7 @@ VPS through a signed plan, without any external infrastructure token.
 
 | Category | Verified contract |
 | --- | --- |
-| System | Ubuntu 24.04 or Debian 13, disk, memory, clock, updates, required reboot, failed units, AppArmor, Fail2ban and LLMNR/mDNS disabled |
+| System | Ubuntu 24.04 or Debian 13, disk, memory, CPU load, clock, updates, required reboot, failed units, AppArmor, Fail2ban and LLMNR/mDNS disabled |
 | SSH | root closed, key authentication, passwords and keyboard-interactive disabled, `AllowUsers deploy` plus the operator account declared explicitly or preserved by an adoption, signed drop-in actually in effect, effective port and Fail2ban jail aligned |
 | Privileges | `deploy` outside the `sudo`/`docker` groups, with a single NOPASSWD rule limited to `shuttle-root apply`; this targeted check does not turn the optional, explicitly root-equivalent operator account into a `deploy` anomaly |
 | Docker | active service, healthy persistent registry on loopback, healthchecks, restart policy, no mounted socket and bounded containers |
@@ -18,7 +18,7 @@ VPS through a signed plan, without any external infrastructure token.
 | Caddy/TLS | valid configuration, admin API not public, certificate, HSTS and health endpoint |
 | PostgreSQL | active native service, private listener, SCRAM and a recent local backup |
 | Redis | private and healthy service when enabled |
-| Detection | aggregated recent SSH failures, failed systemd units and SUID/SGID files not managed by a package |
+| Detection | aggregated recent SSH failures, failed systemd units, SUID/SGID files not managed by a package and sudo logging left enabled |
 
 ## Check identifiers
 
@@ -41,10 +41,26 @@ configuration, a check can be skipped or not applicable.
 | `network` | `network.link_local_name_resolution` |
 | `runtime` | `runtime.database_bind_hba` `runtime.node_npm_versions` `runtime.php_fpm_service` `runtime.php_fpm_socket` `runtime.php_opcache` `runtime.postgresql_service` `runtime.redis_service` |
 | `secrets` | `secrets.env_in_git` `secrets.env_world_readable` `secrets.weak_file_permissions` |
-| `security` | `security.failed_ssh_logins_recent` |
+| `security` | `security.failed_ssh_logins_recent` `security.sudo_logging_disabled` |
 | `ssh` | `ssh.allowed_users` `ssh.baseline_drop_in_effective` `ssh.configuration_valid` `ssh.keyboard_interactive_enabled` `ssh.password_auth_enabled` `ssh.port_matches_config` `ssh.root_login_enabled` |
-| `system` | `system.apparmor_inactive` `system.apt_cache_stale` `system.disk_space_low` `system.fail2ban_inactive` `system.fail2ban_sshd_jail_inactive` `system.fail2ban_sshd_port` `system.failed_units` `system.memory_low` `system.os_supported` `system.other_updates_pending` `system.reboot_required` `system.security_updates_pending` `system.swap_missing` `system.time_sync_inactive` `system.unattended_security_policy` `system.unattended_upgrades_inactive` `system.updates_pending` |
+| `system` | `system.apparmor_inactive` `system.apt_cache_stale` `system.cpu_load_high` `system.disk_space_low` `system.fail2ban_inactive` `system.fail2ban_sshd_jail_inactive` `system.fail2ban_sshd_port` `system.failed_units` `system.memory_low` `system.os_supported` `system.other_updates_pending` `system.reboot_required` `system.security_updates_pending` `system.swap_missing` `system.time_sync_inactive` `system.unattended_security_policy` `system.unattended_upgrades_inactive` `system.updates_pending` |
 | `tls` | `tls.cert_missing` `tls.hsts_missing` |
+
+`security.sudo_logging_disabled` detects classic sudo and uses `visudo -c`
+and the `Defaults` CSV from `cvtsudoers` to check the event logging
+configuration. The last global value wins for scalar settings. The check
+applies `=`, `+=`, and `-=` to the `log_servers` list in policy order.
+Each event class (successful or denied) needs an enabled syslog priority or
+a configured log file. The `log_allowed` and `log_denied` settings can disable
+their event class across all destinations. A logging setting in scoped
+`Defaults` leaves the check unverified and names the binding.
+The check also skips sudo-rs, unknown implementations, unavailable tools,
+probe failures or stderr from `sudo -V`, `visudo -c`, or `cvtsudoers`,
+malformed CSV, and remote-only logging. Include problems reported by the tools
+leave the check unverified. Missing include directories or omitted files can go
+undetected when the tools emit no diagnostic. A pass confirms the configuration
+for successful and denied events. Delivery to syslog or a log file is outside
+the check's scope.
 
 Local backups do not protect against losing the whole VPS.
 
@@ -61,3 +77,12 @@ See also [configuration](configuration.md) and [operations](operations.md).
 The DNS check runs `dig` on the target, and `setup` does not install it. Install
 `dnsutils` on Debian or Ubuntu, otherwise `doctor --strict` fails that check for
 lack of evidence.
+
+## References
+
+- [nuver-labs/vps-audit](https://github.com/nuver-labs/vps-audit): a bash audit
+  script used as a comparison point on 2026-12-05. `system.cpu_load_high` and
+  `security.sudo_logging_disabled` come from that comparison. Its password
+  policy, running service count, default SSH port, CrowdSec and firewalld
+  checks were left out: Shuttle forbids SSH passwords and manages UFW and
+  Fail2ban itself.

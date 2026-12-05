@@ -251,6 +251,9 @@ func runSetup(cmd *cobra.Command, options setupOptions) error {
 	if err := refuseRetainedFirstContactLockOut(identity, options); err != nil {
 		return err
 	}
+	if err := requirePostgresBackupRecipient(cfg); err != nil {
+		return err
+	}
 	if options.adopt {
 		if !options.dryRun && options.yes {
 			adoptClient, err := shuttlessh.NewClientExactWithFingerprint(identity.host, identity.user, identity.port, options.expectedHostKey)
@@ -1094,7 +1097,7 @@ func setupPlanWithOperator(identity setupIdentity, databaseVersion int, operator
   2. initialize one-node Swarm and a loopback persistent registry
   3. create deploy with the attested key and no sudo/docker membership
   4. create %s with its distinct key (%s) and explicit NOPASSWD root access
-  5. install the Ed25519-verified typed root helper
+  5. install the Ed25519-verified typed root helper and activate encrypted PostgreSQL backups
   6. complete one required package reboot and verify the attested host returns
   7. prove every retained SSH path, then disable root/password/keyboard-interactive SSH
   8. retain checkpoints for safe idempotent resume
@@ -1171,7 +1174,7 @@ func setupStages(cfg *config.Config, sshPort int, mode setupMode) []setupStage {
 		{"base", setupBaseCommandWithPolicies(mode, cfg.Setup.SwapMode, cfg.Setup.AppArmorMode)},
 		{"docker", setupDockerCommand(mode, cfg.ResolvedInfrastructure["registry"])},
 		{"postgres", setupPostgresCommandWithBackupRetention(resolvedSetupDatabaseVersion(cfg), cfg.App, cfg.Retention.Backups)},
-		{"runtime", setupRuntimeCommand(sshPort, cfg.AllowedPublicTCPPorts(), mode)},
+		{"runtime", setupRuntimeCommand(sshPort, cfg.AllowedPublicTCPPorts(), mode) + setupPostgresBackupActivation(cfg.Database.Backup.Recipient)},
 	}
 	if cfg.Setup.OperatorUser != "" {
 		stages = append(stages, setupStage{"operator", setupOperatorCommand(cfg.Setup.OperatorUser)})
@@ -1649,6 +1652,14 @@ func resolvedSetupDatabaseVersion(cfg *config.Config) int {
 	return cfg.Database.Version
 }
 
+// Swarm setup configures native PostgreSQL even without database.version.
+func requirePostgresBackupRecipient(cfg *config.Config) error {
+	if cfg.Database.Backup.Recipient == "" {
+		return errors.New("database.backup.recipient is required in config.json (set an age X25519 public recipient)")
+	}
+	return nil
+}
+
 // setupPostgresCommand generates the 30-postgres checkpoint for one PostgreSQL
 // major.
 //
@@ -1684,6 +1695,31 @@ dir=/var/backups/shuttle-postgres
 retention_dir=/etc/shuttle/postgres-backup.d
 exec 9>"$dir/.backup.lock"
 flock -n 9
+if ! IFS= read -r recipient </etc/shuttle/postgres-backup.recipient || [[ -z "$recipient" ]]; then
+  echo 'PostgreSQL backup requires database.backup.recipient; run shuttle setup with the public age recipient' >&2
+  exit 1
+fi
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+tmp=$(mktemp "$dir/.backup-$stamp.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+runuser -u postgres -- pg_dumpall | gzip -9 | /usr/local/libexec/shuttle-root postgres-backup-encrypt "$recipient" >"$tmp"
+sync "$tmp"
+mv -- "$tmp" "$dir/$stamp-${tmp##*.}.sql.gz.age"
+sync "$dir"
+# Remove legacy plaintext only once a verified encrypted archive is durable.
+find "$dir" -maxdepth 1 -type f -name '*.sql.gz' -delete
+` + postgresBackupRetentionScript + `find "$dir" -maxdepth 1 -type f -name '*.sql.gz.age' -printf '%T@ %p\n' | sort -rn | sed -n "$((keep + 1)),\$p" | cut -d' ' -f2- | xargs -r rm --
+`
+
+const plaintextPostgresBackupScript = `#!/bin/bash
+set -euo pipefail
+umask 077
+dir=/var/backups/shuttle-postgres
+retention_dir=/etc/shuttle/postgres-backup.d
+exec 9>"$dir/.backup.lock"
+flock -n 9
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 tmp=$(mktemp "$dir/.backup-$stamp.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
@@ -1694,7 +1730,10 @@ gzip -t "$tmp"
 # The random suffix prevents a second backup in the same second from replacing
 # an already valid archive. Both names live on the same filesystem.
 mv -- "$tmp" "$dir/$stamp-${tmp##*.}.sql.gz"
-# The timer is shared by every app on this host, so honor the most generous
+` + postgresBackupRetentionScript + `find "$dir" -maxdepth 1 -type f -name '*.sql.gz' -printf '%T@ %p\n' | sort -rn | sed -n "$((keep + 1)),\$p" | cut -d' ' -f2- | xargs -r rm --
+`
+
+const postgresBackupRetentionScript = `# The timer is shared by every app on this host, so honor the most generous
 # declared count. Old hosts and configs without a valid file keep the historic
 # seven-archive default; malformed files are reported and ignored.
 shopt -s nullglob
@@ -1718,11 +1757,9 @@ keep=$max_keep
 if (( keep == 0 )); then
   keep=7
 fi
-find "$dir" -maxdepth 1 -type f -name '*.sql.gz' -printf '%T@ %p\n' | sort -rn | sed -n "$((keep + 1)),\$p" | cut -d' ' -f2- | xargs -r rm --
 `
 
-// This is the immediately previous shipped policy. It is safe to replace
-// because it differs only by lacking per-app retention; local edits are not.
+// This shipped policy lacks per-app retention.
 const previousPostgresBackupScript = `#!/bin/bash
 set -euo pipefail
 umask 077
@@ -1784,16 +1821,15 @@ trap 'exit 130' INT
 trap 'exit 143' HUP TERM
 cat >"$work/current" <<'SHUTTLE_BACKUP_CURRENT'
 ` + postgresBackupScript + `SHUTTLE_BACKUP_CURRENT
+cat >"$work/plaintext" <<'SHUTTLE_BACKUP_PLAINTEXT'
+` + plaintextPostgresBackupScript + `SHUTTLE_BACKUP_PLAINTEXT
 cat >"$work/previous" <<'SHUTTLE_BACKUP_PREVIOUS'
 ` + previousPostgresBackupScript + `SHUTTLE_BACKUP_PREVIOUS
 cat >"$work/legacy" <<'SHUTTLE_BACKUP_LEGACY'
 ` + legacyPostgresBackupScript + `SHUTTLE_BACKUP_LEGACY
 if cmp -s "$policy" "$work/current"; then
   :
-elif cmp -s "$policy" "$work/previous"; then
-  chmod 0700 "$work/current"
-  mv -f -- "$work/current" "$policy"
-elif cmp -s "$policy" "$work/legacy"; then
+elif cmp -s "$policy" "$work/plaintext" || cmp -s "$policy" "$work/previous" || cmp -s "$policy" "$work/legacy"; then
   chmod 0700 "$work/current"
   mv -f -- "$work/current" "$policy"
 else
@@ -1802,6 +1838,21 @@ else
 fi
 ` + postgresBackupRetentionConfig(app, backups) + `
 )
+`
+}
+
+// Activate the timer only after setup has installed the root helper. The
+// first run also converts the on-disk retention set on checkpointed hosts.
+func setupPostgresBackupActivation(recipient string) string {
+	return `(
+set -eu
+umask 077
+tmp=$(mktemp /etc/shuttle/.postgres-backup-recipient.XXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+printf '%s\n' ` + shell.Escape(recipient) + ` >"$tmp"
+mv -fT -- "$tmp" /etc/shuttle/postgres-backup.recipient
+)
+` + checkpoint("42-postgres-backup-encrypted", "systemctl start shuttle-postgres-backup.service\n") + `systemctl enable --now shuttle-postgres-backup.timer
 `
 }
 
@@ -1883,9 +1934,109 @@ fi
 	body := preamble + head + `gateway=$(docker network inspect docker_gwbridge --format '{{(index .IPAM.Config 0).Gateway}}')
 subnet=$(docker network inspect docker_gwbridge --format '{{(index .IPAM.Config 0).Subnet}}')
 test -n "$gateway" && test -n "$subnet"
+# Validate the existing TCP rules before writing Shuttle's private SCRAM rules.
+# Python 3 is already installed by the base stage's firewall packages.
+python3 - "$hba" "$subnet" <<'SHUTTLE_HBA'
+import ipaddress
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+path = Path(sys.argv[1])
+if path.is_symlink() or not path.is_file():
+    sys.exit(f"{path}: expected a regular pg_hba.conf; refusing PostgreSQL setup")
+subnet = ipaddress.ip_network(sys.argv[2])
+managed_networks = (ipaddress.ip_network("127.0.0.1/32"), subnet)
+private_networks = (*managed_networks, ipaddress.ip_network("::1/128"))
+begin = b"# BEGIN SHUTTLE MANAGED POSTGRESQL ACCESS"
+end = b"# END SHUTTLE MANAGED POSTGRESQL ACCESS"
+original = path.read_bytes()
+unmanaged = []
+block_at = None
+in_block = False
+for number, raw in enumerate(original.splitlines(keepends=True), 1):
+    line = raw.rstrip(b"\r\n")
+    location = f"{path}:{number}"
+    if line == begin:
+        if block_at is not None:
+            sys.exit(f"{location}: duplicate Shuttle managed HBA block; refusing PostgreSQL setup")
+        block_at = len(unmanaged)
+        in_block = True
+        continue
+    if line == end:
+        if not in_block:
+            sys.exit(f"{location}: unexpected end of Shuttle managed HBA block; refusing PostgreSQL setup")
+        in_block = False
+        continue
+    if in_block:
+        continue
+    rule = line.partition(b"#")[0]
+    fields = rule.split()
+    unmanaged.append(raw)
+    if line.endswith(b"\\") or raw.endswith(b"\r"):
+        sys.exit(f"{location}: cannot verify a continued or CR-terminated HBA line; refusing PostgreSQL setup")
+    if not fields or fields[0] == b"local":
+        continue
+    if (fields[0] not in (b"host", b"hostssl", b"hostnossl", b"hostgssenc", b"hostnogssenc")
+            or len(fields) < 5 or b'"' in rule
+            or any(field.startswith(b",") or field.endswith(b",") for field in fields[1:4])):
+        sys.exit(f"{location}: cannot verify the existing HBA rule; refusing PostgreSQL setup")
+    address, method = fields[3:5]
+    network = None
+    try:
+        if b"/" in address:
+            network = ipaddress.ip_network(address.decode("ascii"), strict=False)
+        elif len(fields) >= 6:
+            # PostgreSQL also accepts a numeric IP and a separate netmask.
+            ip = ipaddress.ip_address(address.decode("ascii"))
+            mask = ipaddress.ip_address(fields[4].decode("ascii"))
+            inverted = int(mask) ^ ((1 << ip.max_prefixlen) - 1)
+            if mask.version == ip.version and inverted & (inverted + 1) == 0:
+                network = ipaddress.ip_network((ip, ip.max_prefixlen - inverted.bit_length()), strict=False)
+                method = fields[5]
+    except ValueError:
+        pass
+    if (block_at is None and method != b"scram-sha-256"
+            and all(b"all" in field.split(b",") for field in fields[1:3])):
+        if address in (b"all", b"samehost", b"samenet") or (
+                network is not None and any(network.overlaps(private) for private in managed_networks)):
+            sys.exit(f"{location}: HBA rule shadows Shuttle's SCRAM rules; refusing PostgreSQL setup")
+        if network is None:
+            sys.exit(f"{location}: cannot verify whether the HBA address shadows Shuttle's SCRAM rules; refusing PostgreSQL setup")
+    if method == b"reject":
+        continue
+    if method != b"scram-sha-256":
+        sys.exit(f"{location}: Shuttle requires scram-sha-256 for existing TCP HBA rules; refusing PostgreSQL setup")
+    if network is None:
+        sys.exit(f"{location}: cannot verify the HBA address as a CIDR network; refusing PostgreSQL setup")
+    if not any(network.version == private.version and network.subnet_of(private) for private in private_networks):
+        sys.exit(f"{location}: HBA address is outside Shuttle's private networks; refusing PostgreSQL setup")
+if in_block:
+    sys.exit(f"{path}: unterminated Shuttle managed HBA block; refusing PostgreSQL setup")
+
+# PostgreSQL uses the first matching rule. Replace the managed block in
+# place, or append a new block to preserve every existing rule's priority.
+if block_at is None:
+    block_at = len(unmanaged)
+before = b"".join(unmanaged[:block_at])
+if before and not before.endswith(b"\n"):
+    before += b"\n"
+block = b"\n".join((begin, b"local all postgres peer", b"host all all 127.0.0.1/32 scram-sha-256",
+                   f"host all all {subnet} scram-sha-256".encode("ascii"), end, b""))
+updated = before + block + b"".join(unmanaged[block_at:])
+if updated != original:
+    info = path.stat()
+    with tempfile.TemporaryDirectory(prefix=".shuttle-hba-", dir=path.parent) as temp:
+        candidate = Path(temp) / path.name
+        candidate.write_bytes(updated)
+        os.chown(candidate, info.st_uid, info.st_gid)
+        candidate.chmod(stat.S_IMODE(info.st_mode))
+        candidate.replace(path)
+SHUTTLE_HBA
 sed -i "s/^#\?password_encryption.*/password_encryption = 'scram-sha-256'/" "$conf"
 sed -i "s/^#\?listen_addresses.*/listen_addresses = '127.0.0.1,$gateway'/" "$conf"
-printf '%s\n' 'local all postgres peer' 'host all all 127.0.0.1/32 scram-sha-256' "host all all $subnet scram-sha-256" >"$hba"
 systemctl enable --now postgresql
 systemctl restart postgresql
 ss -lnt | grep -F '127.0.0.1:5432' >/dev/null
@@ -1898,8 +2049,6 @@ chmod 0700 /usr/local/sbin/shuttle-postgres-backup
 printf '%s\n' '[Unit]' 'Description=Shuttle local PostgreSQL backup' '[Service]' 'Type=oneshot' 'ExecStart=/usr/local/sbin/shuttle-postgres-backup' >/etc/systemd/system/shuttle-postgres-backup.service
 printf '%s\n' '[Unit]' 'Description=Daily Shuttle PostgreSQL backup' '[Timer]' 'OnCalendar=daily' 'Persistent=true' 'RandomizedDelaySec=10m' '[Install]' 'WantedBy=timers.target' >/etc/systemd/system/shuttle-postgres-backup.timer
 systemctl daemon-reload
-systemctl enable --now shuttle-postgres-backup.timer
-/usr/local/sbin/shuttle-postgres-backup
 `
 	// The backup policy and its retention run on every setup, not behind a
 	// checkpoint: hosts already marked 31-postgres-backup would otherwise never

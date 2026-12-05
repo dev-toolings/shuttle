@@ -99,6 +99,22 @@ and the narrow failed-before-replacement `helper-update` case below.
 | `destroy` | Complete the operator-signed destroy by rerunning the idempotent stack removal from its root-only cleanup journal. The confirmed plan binds the remaining owned services, networks, containers, volumes, application state directory, Caddy route and journal. Recovery keeps cleanup pending through credential removal and the Caddy reload, even after application state or the route has been removed. If no resource or cleanup journal remains, release the operation without another mutation. |
 | `helper-update` | Verification only when the reservation failed before helper replacement. Apply confirms the dry-run digest and writes the journal `recovered` transition. No helper rewrite, no writer mutation, no registry/stack/Caddy repair. |
 
+Deployments with a pre-deploy hook require the helper capability
+`pre-deploy-stack-prepare` before reserving an operation or publishing secrets.
+If the helper lacks it, run `shuttle helper update --dry-run`, then
+`shuttle helper update --yes`, before retrying the deployment.
+
+For a deployment with a pre-deploy hook, the helper runs `docker stack config`
+on the signed manifest before provisioning networks or the native database
+and before starting the hook. It discards Docker's output, which can contain
+secret values. A validation refusal is recorded as a known `stack-prepare`
+failure and closes as failed after the deploy writers stop. A completed
+`stack-prepare` phase records that the prerequisites were provisioned.
+A subsequent deployment reuses the networks owned by the stack and the
+PostgreSQL objects in the ownership ledger. A known preparation or hook
+failure before any release manifest was written can close as failed after the
+deploy writers stop. An interrupted or uncertain outcome requires recovery.
+
 Refusals:
 
 - `reboot` -> use `operations reboot --resume`
@@ -656,6 +672,20 @@ The body is never nil unless JSON encoding itself failed. Schema
 `completed_steps`, `error`, and `remaining_recovery`. The helper caller writes
 that body on stdout through `emitRootHelperResult` and keeps the nonzero exit.
 The client decoder stays strict.
+
+## Recover a daily native PostgreSQL dump
+
+For `*.sql.gz.age` archives from `/var/backups/shuttle-postgres`, retrieve the
+matching private age identity from off-host storage. Decrypt the archive and
+run `gzip -t` on the full decrypted stream before importing any SQL. Restore
+with `psql` and `ON_ERROR_STOP=1` into a fresh, isolated native cluster on the
+source major, using a distinct socket, port, and bootstrap superuser. Follow
+the [daily backup commands](backups.md#daily-native-postgresql-backups).
+
+The timer covers the whole PostgreSQL cluster. During a recovery drill, keep
+production resources isolated and confirm the restored databases and roles before
+considering a cutover. The operation journal's recovery commands do not import
+these dumps.
 
 ## Tests and host isolation
 

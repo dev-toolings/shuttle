@@ -219,15 +219,15 @@ func TestDatabaseBackupFailsWithoutNativeTimer(t *testing.T) {
 	}
 }
 
-func TestDatabaseBackupPassesOnArtifact(t *testing.T) {
+func TestDatabaseBackupPassesOnEncryptedArtifact(t *testing.T) {
 	calls := 0
 	adapter := scriptedAdapter{respond: func(cmd string) execx.Result {
 		calls++
 		switch {
 		case strings.Contains(cmd, "shuttle-postgres-backup.timer"):
 			return execx.Result{ExitCode: 0}
-		case strings.Contains(cmd, "find /var/backups/shuttle-postgres"):
-			return execx.Result{ExitCode: 0, Stdout: "/var/backups/shuttle-postgres/db.sql.gz\n"}
+		case strings.Contains(cmd, "find /var/backups/shuttle-postgres") && strings.Contains(cmd, "*.sql.gz.age"):
+			return execx.Result{ExitCode: 0, Stdout: "/var/backups/shuttle-postgres/db.sql.gz.age\n"}
 		}
 		return execx.Result{ExitCode: 1}
 	}}
@@ -242,6 +242,8 @@ func TestDatabaseBackupFailsWithoutEvidence(t *testing.T) {
 		switch {
 		case strings.Contains(cmd, "shuttle-postgres-backup.timer"):
 			return execx.Result{ExitCode: 0}
+		case strings.Contains(cmd, "*.sql.gz'"):
+			return execx.Result{ExitCode: 0, Stdout: "/var/backups/shuttle-postgres/db.sql.gz\n"}
 		}
 		return execx.Result{ExitCode: 0, Stdout: ""}
 	}}

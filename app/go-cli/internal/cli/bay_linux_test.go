@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +36,9 @@ func testBay(t *testing.T) bayHost {
 	if e := p.Validate("demo"); e != nil {
 		t.Fatal(e)
 	}
+	collect := bayCollectRegistry
+	t.Cleanup(func() { bayCollectRegistry = collect })
+	bayCollectRegistry = func(string, string) error { return nil }
 	return bayHost{root: root + "/state", project: "demo", owner: key, policy: p, policyHash: bayHash(p), now: time.Now, coordinator: coord.New(coord.Options{Root: root + "/ops", LockPath: root + "/coord.lock"})}
 }
 func TestBayManifestIsolatesBindingsAndBudgets(t *testing.T) {
@@ -242,6 +246,150 @@ func TestBayCleanupRetryAndGC(t *testing.T) {
 	}
 	if _, e = h.mutate(t.Context(), p, req, nil); e != nil {
 		t.Fatalf("repeated down: %v", e)
+	}
+}
+
+func TestBayReleaseKeepsImagesAnotherPreviewDeploys(t *testing.T) {
+	h := testBay(t)
+	oldDocker, oldDelete, oldShared := bayDocker, bayDeleteManifest, bayShared
+	t.Cleanup(func() { bayDocker, bayDeleteManifest, bayShared = oldDocker, oldDelete, oldShared })
+	bayShared = func(f func() error) error { return f() }
+	own, shared := "sha256:"+strings.Repeat("1", 64), "sha256:"+strings.Repeat("2", 64)
+	api, web := bay.ImageRepository(h.project, "api"), bay.ImageRepository(h.project, "web")
+	var removed, deleted []string
+	bayDocker = func(_ context.Context, _ io.Reader, args ...string) (string, error) {
+		removed = append(removed, strings.Join(args, " "))
+		return "", nil
+	}
+	bayDeleteManifest = func(_ context.Context, repo, digest string) error {
+		deleted = append(deleted, repo+"@"+digest)
+		return nil
+	}
+	records := map[string]*bayRecord{}
+	for branch, images := range map[string]map[string]string{"one": {"api": api + "@" + own, "web": web + "@" + shared}, "two": {"web": web + "@" + shared}} {
+		id, _ := bay.Names(h.project, "repo", branch, h.policy.Domain)
+		r, e := h.admit(id, bay.Request{Profile: "full", Branch: branch}, "instance-"+branch, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		r.Images = images
+		if e = h.save(r, "ready"); e != nil {
+			t.Fatal(e)
+		}
+		records[branch] = r
+	}
+	dir := filepath.Join(h.root, "attestations")
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	for name, digest := range map[string]string{"own": own, "shared": shared} {
+		if e := os.WriteFile(filepath.Join(dir, name), []byte(digest), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := h.releaseImages(t.Context(), records["one"], records["one"].Images); e != nil {
+		t.Fatal(e)
+	}
+	if fmt.Sprint(removed) != "[image rm "+api+"@"+own+"]" || fmt.Sprint(deleted) != "["+api+"@"+own+"]" {
+		t.Fatalf("removed %v and deleted %v", removed, deleted)
+	}
+	if _, e := os.Stat(filepath.Join(dir, "own")); !os.IsNotExist(e) {
+		t.Fatal("kept the attestation of a deleted image")
+	}
+	if _, e := os.Stat(filepath.Join(dir, "shared")); e != nil {
+		t.Fatal("dropped the attestation another preview still deploys")
+	}
+}
+
+func TestBayDownReleasesImagesAcrossUpdates(t *testing.T) {
+	h := testBay(t)
+	docker, deleteManifest, volumes := bayDocker, bayDeleteManifest, bayImageVolumes
+	wait, observed, worker, available, probe := bayWaitStack, bayObserved, bayWorker, bayManifestAvailable, bayExternalProbe
+	dir, hosts, reload, shared := bayCaddyDir, bayActiveHosts, bayReload, bayShared
+	t.Cleanup(func() {
+		bayDocker, bayDeleteManifest, bayImageVolumes = docker, deleteManifest, volumes
+		bayWaitStack, bayObserved, bayWorker, bayManifestAvailable, bayExternalProbe = wait, observed, worker, available, probe
+		bayCaddyDir, bayActiveHosts, bayReload, bayShared = dir, hosts, reload, shared
+	})
+	bayCaddyDir = t.TempDir()
+	bayShared = func(f func() error) error { return f() }
+	bayReload = func(time.Duration) error { return nil }
+	req := bay.Request{Action: "up", Project: h.project, Branch: "feature", Profile: "api"}
+	id, err := bay.Names(h.project, "repo", req.Branch, h.policy.Domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bayActiveHosts = func(context.Context) ([]string, error) {
+		body, err := bayReadFragment(bayFragmentPath(&bayRecord{Identity: id}))
+		return caddyFragmentSiteAddresses(body), err
+	}
+	bayWaitStack = func(string, string, time.Time, time.Duration) error { return nil }
+	bayObserved = func(context.Context, string, map[string]string) (bool, error) { return true, nil }
+	bayImageVolumes = func(context.Context, string, string) (map[string]json.RawMessage, error) { return nil, nil }
+	bayExternalProbe = func(context.Context, string, string, string, string, string) error { return nil }
+
+	repo := bay.ImageRepository(h.project, "api")
+	local, manifests, tags := map[string]bool{}, map[string]bool{}, map[string]string{}
+	bayDocker = func(_ context.Context, _ io.Reader, args ...string) (string, error) {
+		switch {
+		case args[0] == "node":
+			return "node-id", nil
+		case args[1] == "inspect":
+			return "", fmt.Errorf("no such %s: %s", args[0], args[len(args)-1])
+		case args[0] == "image" && args[1] == "rm":
+			delete(local, args[2])
+		}
+		return "", nil
+	}
+	bayDeleteManifest = func(_ context.Context, repo, digest string) error {
+		ref := repo + "@" + digest
+		delete(manifests, ref)
+		for tag, target := range tags {
+			if target == ref {
+				delete(tags, tag)
+			}
+		}
+		return nil
+	}
+	bayManifestAvailable = func(_ context.Context, repo, digest string) (bool, error) {
+		return manifests[repo+"@"+digest], nil
+	}
+	var revision string
+	bayWorker = func(_ context.Context, _ string, work bayWork) (bayWorkResult, error) {
+		switch work.Action {
+		case "resolve":
+			return bayWorkResult{Commit: strings.Repeat(revision, 40)}, nil
+		case "build":
+			digest := "sha256:" + strings.Repeat(revision, 64)
+			ref := repo + "@" + digest
+			local[ref], manifests[ref], tags[work.Tag] = true, true, ref
+			return bayWorkResult{Digest: digest}, nil
+		default:
+			return bayWorkResult{}, fmt.Errorf("unexpected worker action %s", work.Action)
+		}
+	}
+	for _, revision = range []string{"a", "b"} {
+		if _, err := h.up(t.Context(), id, req, "operation-"+revision); err != nil {
+			t.Fatal(err)
+		}
+		ref := repo + "@sha256:" + strings.Repeat(revision, 64)
+		if !local[ref] || !manifests[ref] {
+			t.Fatalf("revision %s did not retain its running image", revision)
+		}
+	}
+	r, err := h.read(h.recordPath(id.Key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.down(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	attestations, err := os.ReadDir(filepath.Join(h.root, "attestations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(local)+len(manifests)+len(tags)+len(attestations) != 0 {
+		t.Fatalf("down left local images %v, manifests %v, build tags %v and attestations %v", local, manifests, tags, attestations)
 	}
 }
 

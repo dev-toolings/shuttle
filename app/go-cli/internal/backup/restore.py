@@ -268,7 +268,7 @@ def main():
     os.umask(0o077)
     request = json.loads(base64.b64decode(sys.argv[1]))
     app = request.get("app", "")
-    if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", app):
+    if not re.fullmatch(APP_NAME_PATTERN, app):
         raise RuntimeError("restore requires its verified application identity")
     operation_id = reserve_operation(app)
     identifier = uuid.uuid4().hex[:16]

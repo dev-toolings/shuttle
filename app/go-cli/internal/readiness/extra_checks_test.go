@@ -101,6 +101,46 @@ func TestMemoryLowSkippedOnEmptyOutput(t *testing.T) {
 	}
 }
 
+func TestCPULoadHighPassesBelowOnePerCore(t *testing.T) {
+	adapter := scriptedAdapter{respond: func(cmd string) execx.Result {
+		return execx.Result{ExitCode: 0, Stdout: "3.50\n4\n"}
+	}}
+	res := checkCPULoadHigh(adapter)
+	if res.Status != Passed {
+		t.Fatalf("expected passed, got %+v", res)
+	}
+}
+
+func TestCPULoadHighFailsMediumAtOnePerCore(t *testing.T) {
+	adapter := scriptedAdapter{respond: func(cmd string) execx.Result {
+		return execx.Result{ExitCode: 0, Stdout: "4.00\n4\n"}
+	}}
+	res := checkCPULoadHigh(adapter)
+	if res.Status != Failed || res.Severity != Medium {
+		t.Fatalf("expected failed medium, got %+v", res)
+	}
+}
+
+func TestCPULoadHighFailsHighAtTwoPerCore(t *testing.T) {
+	adapter := scriptedAdapter{respond: func(cmd string) execx.Result {
+		return execx.Result{ExitCode: 0, Stdout: "8.00\n4\n"}
+	}}
+	res := checkCPULoadHigh(adapter)
+	if res.Status != Failed || res.Severity != High {
+		t.Fatalf("expected failed high, got %+v", res)
+	}
+}
+
+func TestCPULoadHighSkippedOnUnparseableOutput(t *testing.T) {
+	adapter := scriptedAdapter{respond: func(cmd string) execx.Result {
+		return execx.Result{ExitCode: 0, Stdout: "n/a\n4\n"}
+	}}
+	res := checkCPULoadHigh(adapter)
+	if res.Status != Skipped {
+		t.Fatalf("expected skipped, got %+v", res)
+	}
+}
+
 func TestDockerPublishedSensitivePortsFlagsBinding(t *testing.T) {
 	adapter := scriptedAdapter{respond: func(cmd string) execx.Result {
 		return execx.Result{ExitCode: 0, Stdout: "pg_main\t0.0.0.0:5432->5432/tcp\nweb\t0.0.0.0:443->443/tcp\n"}

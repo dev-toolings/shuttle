@@ -42,7 +42,6 @@ type bayRecord struct {
 	Deleting, DBIntent, SeedDone bool
 	Migration                    string
 	InfraServices                []string `json:",omitempty"`
-	InfraRelaySecret             string   `json:",omitempty"`
 }
 type bayHost struct {
 	warm                             bool
@@ -167,7 +166,7 @@ func (h bayHost) read(file string) (*bayRecord, error) {
 		return nil, e
 	}
 	id, e := bay.Names(h.project, r.IdentityRepo, r.Branch, h.policy.Domain)
-	if e != nil || r.Version != 1 || r.Project != h.project || !bay.ValidBranch(r.Branch) || r.Identity.Key != id.Key || r.Identity.Stack != id.Stack || r.Identity.Database != id.Database || r.Identity.Slug != id.Slug || !strings.HasPrefix(r.Identity.Host, id.Slug+".preview.") || r.Identity.APIHost != "api-"+r.Identity.Host || file != h.recordPath(id.Key) || r.Owner != h.owner {
+	if e != nil || r.Version != 1 || r.Project != h.project || !bay.ValidBranch(r.Branch) || r.Identity.Key != id.Key || r.Identity.Stack != id.Stack || r.Identity.Database != id.Database || r.Identity.Slug != id.Slug || !strings.HasPrefix(r.Identity.Host, id.Slug+"-preview.") || r.Identity.APIHost != "api-"+r.Identity.Host || file != h.recordPath(id.Key) || r.Owner != h.owner {
 		return nil, errors.New("Bay ledger identity or owner mismatch")
 	}
 	return &r, nil
@@ -288,14 +287,8 @@ func (h *bayHost) mutate(ctx context.Context, plan rootplan.Plan, req bay.Reques
 		}
 		r, err := h.read(h.recordPath(id.Key))
 		if os.IsNotExist(err) {
-			if err := h.verifyAbsent(ctx, id, h.policy.Database != nil && (h.policy.Infrastructure == nil || !h.policy.Infrastructure.PostgreSQL)); err != nil {
+			if err := h.verifyAbsent(ctx, id, h.policy.Database != nil); err != nil {
 				return err
-			}
-			if h.policy.Infrastructure != nil {
-				_, err := h.infrastructure(ctx, "absent", &bayRecord{Identity: id, InfraServices: h.policy.Infrastructure.Services()})
-				if err != nil {
-					return err
-				}
 			}
 			message = "No recorded preview for " + req.Branch
 			return nil
@@ -313,7 +306,12 @@ func (h *bayHost) mutate(ctx context.Context, plan rootplan.Plan, req bay.Reques
 			}
 		}
 		message = "Removed " + r.Branch
-		return h.down(ctx, r)
+		if err = h.down(ctx, r); err != nil {
+			return err
+		}
+		// The collector runs only while this is the sole operation on the
+		// host; otherwise a later removal or deploy reclaims the blobs.
+		return bayCollectRegistry(id.Stack, op)
 	})
 	if e != nil {
 		if r, readErr := h.read(h.recordPath(id.Key)); readErr == nil {
@@ -356,6 +354,7 @@ func (h bayHost) gc(ctx context.Context, p rootplan.Plan) (string, error) {
 }
 
 var bayWorker = runBayWorker
+var bayCollectRegistry = collectRootRegistryGarbageAlone
 
 func (h bayHost) worker(ctx context.Context, w bayWork) (bayWorkResult, error) {
 	return bayWorker(ctx, h.policy.BuildUser, w)

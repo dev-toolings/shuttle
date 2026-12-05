@@ -4,7 +4,36 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
 )
+
+func TestValidatePostgresBackupRecipient(t *testing.T) {
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []struct {
+		name, recipient string
+		valid           bool
+	}{
+		{"optional outside setup", "", true},
+		{"public X25519 recipient", identity.Recipient().String(), true},
+		{"invalid recipient", "age1invalid", false},
+		{"private identity", identity.String(), false},
+	} {
+		t.Run(value.name, func(t *testing.T) {
+			cfg := DatabaseConfig{Backup: DatabaseBackup{Recipient: value.recipient}}
+			err := validateDatabaseConfig("demo", cfg)
+			if value.valid && err != nil {
+				t.Fatal(err)
+			}
+			if !value.valid && (err == nil || !strings.Contains(err.Error(), "database.backup.recipient") || strings.Contains(err.Error(), value.recipient)) {
+				t.Fatal("expected an error naming the configuration key without printing its value")
+			}
+		})
+	}
+}
 
 // 17 is a supported major, not a tolerated one: it has to validate in every
 // shape 16 validates in, including the declared roles and databases that are

@@ -249,7 +249,7 @@ func (m *MonitoringConfig) NormalizeMonitoring() {
 // for read-only local checks, where the application name is not available.
 func (m *MonitoringConfig) NormalizeMonitoringForApp(app string) {
 	m.NormalizeMonitoring()
-	if m == nil || !m.Enabled || !validMonitoringApp(app) {
+	if m == nil || !m.Enabled || !appNamePattern.MatchString(app) {
 		return
 	}
 	if m.StateDir == "/var/lib/shuttle/monitoring" {
@@ -258,13 +258,6 @@ func (m *MonitoringConfig) NormalizeMonitoringForApp(app string) {
 	if m.External.StateDir == "/var/lib/shuttle/monitoring-external" {
 		m.External.StateDir = filepath.Join("/var/lib/shuttle/monitoring-external", app)
 	}
-}
-
-func validMonitoringApp(app string) bool {
-	if app == "" || len(app) > 63 {
-		return false
-	}
-	return regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`).MatchString(app)
 }
 
 func monitoringPath(field, value string) error {
@@ -334,7 +327,7 @@ func (m *MonitoringConfig) ValidateMonitoring() error {
 // contract. State and delivery files are root-owned outputs, so they may only
 // live below the app-specific monitoring root.
 func (m *MonitoringConfig) ValidateMonitoringForApp(app string) error {
-	if !validMonitoringApp(app) {
+	if !appNamePattern.MatchString(app) {
 		return errors.New("monitoring application must be a lowercase app name")
 	}
 	m.NormalizeMonitoringForApp(app)

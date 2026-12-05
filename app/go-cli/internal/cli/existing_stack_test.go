@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,7 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 func existingStackFixture(t *testing.T) *existingStackConfig {
@@ -74,6 +78,53 @@ func TestExistingStackManifestContainsOnlyResolvedImmutableImages(t *testing.T) 
 		if _, err := existingStackManifest(map[string]string{"PLATFORM_WEB_IMAGE": "web"}, map[string]string{"web": image}); err == nil {
 			t.Fatalf("accepted mutable or missing image %q", image)
 		}
+	}
+}
+
+func TestExistingStackPrecheckUsesContextDockerfileIgnore(t *testing.T) {
+	dir := gitContext(t, ".env.local\n", "", "Dockerfile", "api/Dockerfile", "api/.env.local")
+	t.Chdir(dir)
+	ignore := filepath.Join("api", "Dockerfile.dockerignore")
+	if err := os.WriteFile(ignore, []byte(".env.local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan := buildPlan{Builds: []plannedBuild{{
+		Service: "web",
+		Spec:    &buildSpec{Context: "api", Dockerfile: "Dockerfile"},
+	}}}
+	if err := prepareExistingStackBuilds(plan); err != nil {
+		t.Fatalf("the context Dockerfile excludes the secret: %v", err)
+	}
+	if err := os.WriteFile("Dockerfile.dockerignore", []byte(".env.local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ignore); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareExistingStackBuilds(plan); err == nil || !strings.Contains(err.Error(), ".env.local") {
+		t.Fatalf("the root Dockerfile ignore file must not hide a leak from api/Dockerfile, got %v", err)
+	}
+}
+
+func TestExistingStackApplyUsesConfiguredTimeoutWithoutTransfer(t *testing.T) {
+	cfg := existingStackFixture(t)
+	cfg.TimeoutSeconds = 600
+	start := time.Now()
+	called := false
+	err := cfg.applyExistingStack("/run/images.env", "release", func(ctx context.Context, command string, _ []byte) ssh.Result {
+		called = true
+		deadline, ok := ctx.Deadline()
+		want := time.Duration(cfg.TimeoutSeconds) * time.Second
+		if !ok || deadline.Before(start.Add(want)) || deadline.After(time.Now().Add(want)) {
+			t.Fatalf("apply deadline = %v (set: %t), want %v from apply start", deadline, ok, want)
+		}
+		if !strings.Contains(command, "--manifest=/run/images.env") {
+			t.Fatalf("expected the manifest in the apply command, got %s", command)
+		}
+		return ssh.Result{}
+	})
+	if !called || err != nil {
+		t.Fatalf("apply called = %t, error = %v", called, err)
 	}
 }
 
@@ -905,21 +956,213 @@ func hasCall(calls []string, expected string) bool {
 }
 
 func TestExistingStackFailureSkipsReleaseCleanup(t *testing.T) {
-	cfg := existingStackFixture(t)
-	plan := buildPlan{Builds: []plannedBuild{{Service: "web", Image: "127.0.0.1:5000/platform-web:release"}}, ServiceImages: map[string]string{"web": "127.0.0.1:5000/platform-web:release"}}
-	for _, inspectFails := range []bool{false, true} {
-		err := completeExistingStackRelease(cfg, plan, map[string]string{"web": "expected-digest"}, func(command string) (string, error) {
-			if command != cfg.docker("service", "inspect", "--format", "{{.Spec.TaskTemplate.ContainerSpec.Image}}", "platform_web") {
-				t.Fatalf("cleanup ran after failed verification: %s", command)
+	synctest.Test(t, func(t *testing.T) {
+		cfg := existingStackFixture(t)
+		plan := buildPlan{Builds: []plannedBuild{{Service: "web", Image: "127.0.0.1:5000/platform-web:release", Services: []string{"web"}}}}
+		digest := cfg.Registry + "/platform-web@sha256:" + strings.Repeat("a", 64)
+		for _, inspectFails := range []bool{false, true} {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			err := completeExistingStackRelease(ctx, cfg, plan, map[string]string{"web": digest}, func(_ context.Context, command string) (string, error) {
+				switch command {
+				case cfg.docker("service", "ls", "--filter", "label=com.docker.stack.namespace=platform", "--format", rootServiceRosterFormat):
+					return "platform_web\treplicated\t1/1", nil
+				case cfg.docker("service", "inspect", "--format", "{{.Spec.TaskTemplate.ContainerSpec.Image}}", "platform_web"):
+					if inspectFails {
+						return "", fmt.Errorf("inspection failed")
+					}
+					return "wrong-digest", nil
+				default:
+					t.Fatalf("cleanup ran after failed verification: %s", command)
+					return "", nil
+				}
+			})
+			cancel()
+			if err == nil {
+				t.Fatal("failed verification accepted")
 			}
-			if inspectFails {
-				return "", fmt.Errorf("inspection failed")
-			}
-			return "wrong-digest", nil
-		})
-		if err == nil {
-			t.Fatal("failed verification accepted")
 		}
+	})
+}
+
+func TestExistingStackWaitsForRunningDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		converge bool
+	}{
+		{name: "old digest times out"},
+		{name: "waits for new replicas and old task shutdown", converge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := existingStackFixture(t)
+				repo := cfg.Registry + "/platform-web"
+				want := repo + "@sha256:" + strings.Repeat("a", 64)
+				old := repo + "@sha256:" + strings.Repeat("b", 64)
+				tagged := repo + ":release@" + rootImageDigest(want)
+				plan := buildPlan{Builds: []plannedBuild{{Service: "web", Image: repo + ":release", Services: []string{"web"}}}}
+				task := func(id, desired, state, image string) string {
+					return fmt.Sprintf(`{"ID":%q,"DesiredState":%q,"Status":{"State":%q},"Spec":{"ContainerSpec":{"Image":%q}}}`, id, desired, state, image)
+				}
+				poll := 0
+				cleanup := false
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				remote := existingRetentionRemote{t: t, cfg: cfg, live: want, task: want}
+				err := completeExistingStackRelease(ctx, cfg, plan, map[string]string{"web": want}, func(probeCtx context.Context, command string) (string, error) {
+					switch command {
+					case cfg.docker("service", "ls", "--filter", "label=com.docker.stack.namespace=platform", "--format", rootServiceRosterFormat):
+						if probeCtx != ctx {
+							t.Fatal("verification probe did not receive the convergence deadline")
+						}
+						poll++
+						return "platform_web\treplicated\t1/2", nil
+					case cfg.docker("service", "inspect", "--format", "{{.Spec.TaskTemplate.ContainerSpec.Image}}", "platform_web"):
+						return tagged, nil
+					case cfg.docker("service", "ps", "--no-trunc", "-q", "platform_web"):
+						if !tc.converge || poll <= 2 {
+							return "task1", nil
+						}
+						return "task1\ntask2\ntask3", nil
+					case cfg.docker("inspect", "--type", "task", "task1"):
+						ref := old
+						if tc.converge && poll == 2 {
+							ref = tagged
+						}
+						return "[" + task("task1", "running", "running", ref) + "]", nil
+					case cfg.docker("inspect", "--type", "task", "task1", "task2", "task3"):
+						state := "running"
+						if poll >= 4 {
+							state = "shutdown"
+						}
+						return "[" + strings.Join([]string{
+							task("task1", "running", "running", tagged),
+							task("task2", "running", "running", want),
+							task("task3", "shutdown", state, old),
+						}, ",") + "]", nil
+					default:
+						if !tc.converge || poll < 4 {
+							t.Fatalf("release cleanup started before convergence: %s", command)
+						}
+						cleanup = true
+						return remote.run(command)
+					}
+				})
+				if tc.converge {
+					if err != nil || !cleanup || poll != 4 {
+						t.Fatalf("polls = %d, cleanup = %t, error = %v; want convergence on poll 4", poll, cleanup, err)
+					}
+				} else if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "platform_web task task1 has a different image digest") {
+					t.Fatalf("expected the deadline to report the old running task, got %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestExistingStackVerifiesLatestJobTasks(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, state string
+		total, polls      int
+		restartPolicy     string
+		retry, terminal   bool
+		wrongDigest       bool
+		wantErr           string
+	}{
+		{name: "replicated job waits for all slots", mode: "replicated job", state: "complete", total: 2, polls: 2},
+		{name: "global job completes", mode: "global job", state: "complete", total: 1, polls: 1},
+		{name: "failed observed, then retry completes", mode: "replicated-job", state: "complete", total: 1, polls: 2, restartPolicy: `{"Condition":"on-failure","MaxAttempts":1}`, retry: true},
+		{name: "failed task aborts without retries", mode: "replicated-job", state: "failed", total: 2, polls: 1, restartPolicy: `{"Condition":"none"}`, terminal: true, wantErr: "task current is failed"},
+		{name: "rejected task aborts after exhausting retries", mode: "global-job", state: "rejected", total: 1, polls: 1, restartPolicy: `{"Condition":"any","MaxAttempts":1}`, terminal: true, wantErr: "task current is rejected"},
+		{name: "unlimited retries wait for deadline", mode: "global-job", state: "rejected", total: 1, polls: 3, restartPolicy: `{"Condition":"any","MaxAttempts":0}`, wantErr: "0 of 1 job tasks complete"},
+		{name: "restart window waits for deadline", mode: "global-job", state: "rejected", total: 1, polls: 3, restartPolicy: `{"Condition":"any","MaxAttempts":1,"Window":1000000000}`, wantErr: "0 of 1 job tasks complete"},
+		{name: "prior run cannot count", mode: "replicated job", total: 2, polls: 3, wantErr: "0 of 2 job tasks complete"},
+		{name: "wrong task digest cannot count", mode: "global job", state: "complete", total: 1, polls: 3, wrongDigest: true, wantErr: "task current has a different image digest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := existingStackFixture(t)
+				repo := cfg.Registry + "/platform-web"
+				want := repo + "@sha256:" + strings.Repeat("a", 64)
+				other := repo + "@sha256:" + strings.Repeat("b", 64)
+				services := []string{"migration"}
+				if tc.terminal {
+					services = []string{"web", "migration"}
+				}
+				plan := buildPlan{Builds: []plannedBuild{{Service: "web", Image: repo + ":release", Services: services}}}
+				task := func(id, state, image string, slot, iteration, created int) string {
+					return fmt.Sprintf(`{"ID":%q,"Slot":%d,"NodeID":"node1","JobIteration":{"Index":%d},"CreatedAt":"2026-12-05T00:00:%02dZ","DesiredState":"complete","Status":{"State":%q},"Spec":{"ContainerSpec":{"Image":%q}}}`,
+						id, slot, iteration, created, state, image)
+				}
+				poll := 0
+				cleanup := false
+				ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+				defer cancel()
+				remote := existingRetentionRemote{t: t, cfg: cfg, live: want}
+				restartPolicy := tc.restartPolicy
+				if restartPolicy == "" {
+					restartPolicy = "null"
+				}
+				replicatedJob := "null"
+				slot := 0
+				if strings.HasPrefix(tc.mode, "replicated") {
+					replicatedJob = fmt.Sprintf(`{"TotalCompletions":%d}`, tc.total)
+					slot = 1
+				}
+				ref := want
+				if tc.wrongDigest {
+					ref = other
+				}
+				var ids, tasks []string
+				const name = "platform_migration"
+				err := completeExistingStackRelease(ctx, cfg, plan, map[string]string{"web": want}, func(_ context.Context, command string) (string, error) {
+					switch command {
+					case cfg.docker("service", "ls", "--filter", "label=com.docker.stack.namespace=platform", "--format", rootServiceRosterFormat):
+						poll++
+						roster := fmt.Sprintf("%s\t%s\t0/0 (0/%d completed)", name, tc.mode, tc.total)
+						if tc.terminal {
+							roster += "\nplatform_web\treplicated\t0/1"
+						}
+						return roster, nil
+					case cfg.docker("service", "inspect", "--format", "{{.Spec.TaskTemplate.ContainerSpec.Image}}", "platform_web"):
+						return other, nil
+					case cfg.docker("service", "inspect", "--format", existingStackJobFormat, name):
+						return fmt.Sprintf(`{"Image":%q,"Iteration":2,"ReplicatedJob":%s,"RestartPolicy":%s}`, want, replicatedJob, restartPolicy), nil
+					case cfg.docker("service", "ps", "--no-trunc", "-q", name):
+						ids = []string{"prior"}
+						tasks = []string{task("prior", "complete", want, slot, 1, 1)}
+						if tc.state != "" {
+							if !tc.retry || poll >= 2 {
+								ids = append(ids, "current")
+								tasks = append(tasks, task("current", tc.state, ref, slot, 2, 3))
+							}
+							ids = append(ids, "initial")
+							tasks = append(tasks, task("initial", "failed", want, slot, 2, 2))
+						}
+						if tc.total == 2 && tc.state == "complete" && poll >= 2 {
+							ids = append(ids, "second")
+							tasks = append(tasks, task("second", "complete", want, 2, 2, 4))
+						}
+						return strings.Join(ids, "\n"), nil
+					case cfg.docker(append([]string{"inspect", "--type", "task"}, ids...)...):
+						return "[" + strings.Join(tasks, ",") + "]", nil
+					default:
+						if tc.wantErr != "" || poll < tc.polls {
+							t.Fatalf("release cleanup ran before job convergence: %s", command)
+						}
+						cleanup = true
+						return remote.run(command)
+					}
+				})
+				if tc.wantErr == "" {
+					if err != nil || !cleanup || poll != tc.polls {
+						t.Fatalf("polls = %d, cleanup = %t, error = %v; want convergence on poll %d", poll, cleanup, err, tc.polls)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) || poll != tc.polls ||
+					errors.Is(err, errExistingStackJobFailed) != tc.terminal || errors.Is(err, context.DeadlineExceeded) == tc.terminal {
+					t.Fatalf("polls = %d, error = %v; want %q after %d polls", poll, err, tc.wantErr, tc.polls)
+				}
+			})
+		})
 	}
 }
 

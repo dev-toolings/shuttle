@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/execx"
 	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
@@ -877,6 +878,9 @@ var rootStackPhase = withCoordinatedRootPhase
 // Tests inspect the exact manifest submitted by either rollback path without
 // contacting Docker or mutating a host.
 var rootStackWait = waitRootStack
+var rootStackEffectiveFile = stackFileWithManagedDatabaseHost
+var rootStackPublishTraffic = applyRootCaddyRoute
+var rootStackSweep = sweepAfterRootPromotion
 var rootStackRollbackTemp = os.CreateTemp
 var rootStackRegistryImage = runningRootRegistryImage
 
@@ -986,6 +990,34 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 	if err := preflightRootStackApply(plan, payload); err != nil {
 		return err
 	}
+	var hookArgs []string
+	if plan.PreDeploy != nil {
+		schemaErr := validateRootDockerStack(payload)
+		// This is an internal journal phase of the same authenticated
+		// stack-apply request. Each preparation step owns its resources and
+		// can be replayed even if the helper stopped between steps.
+		if err := rootStackPreparePhase(plan, func(phase context.Context) error {
+			if err := preRunVerifyIdentity(plan); err != nil {
+				return err
+			}
+			// A durable refusal lets the client close the deploy after its
+			// secret phases. Preparation must not touch any resources.
+			if schemaErr != nil {
+				return coord.KnownOutcome(schemaErr)
+			}
+			var err error
+			hookArgs, err = rootStackPreDeployArgs(plan, payload)
+			if err != nil {
+				return coord.KnownOutcome(err)
+			}
+			return coord.KnownOutcome(prepareRootHookStack(phase, plan, payload))
+		}); err != nil {
+			if known, ok := err.(*coord.KnownOutcomeError); ok {
+				fmt.Fprintln(os.Stderr, rootKnownOutcomeMarker+cleanRootKnownOutcomeReason(known.Error()))
+			}
+			return err
+		}
+	}
 	err := rootStackPhase(plan, func(phase context.Context) error {
 		if err := preRunVerifyIdentity(plan); err != nil {
 			return err
@@ -1049,11 +1081,17 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 			if err := ensureInfrastructureVolumes(plan.Stack.App, payload, retainedStack); err != nil {
 				return err
 			}
-			if err := ensureInfrastructureSecrets(plan.Stack.App, payload); err != nil {
-				return err
-			}
-			if err := ensureNativePostgres(plan.Stack.App, payload); err != nil {
-				return err
+			if plan.PreDeploy != nil {
+				if err := rootPreDeployTask(phase, plan.Stack.App, *plan.PreDeploy, hookArgs); err != nil {
+					return err
+				}
+			} else {
+				if err := ensureInfrastructureSecrets(plan.Stack.App, payload); err != nil {
+					return err
+				}
+				if err := ensureNativePostgres(plan.Stack.App, payload); err != nil {
+					return err
+				}
 			}
 			// Housekeeping, so its failure is recorded and not fatal: a host
 			// whose task-history setting cannot be read today still deploys,
@@ -1100,7 +1138,7 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 		// it: Docker allocates the gateway at install time and it differs between
 		// hosts. A stack with no managed database is deployed from the signed file
 		// itself, byte for byte, exactly as before.
-		stackFile, err := stackFileWithManagedDatabaseHost(root, deployFile)
+		stackFile, err := rootStackEffectiveFile(root, deployFile)
 		if err != nil {
 			return err
 		}
@@ -1244,7 +1282,7 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 		if err != nil {
 			return err
 		}
-		if err := applyRootCaddyRoute(plan.Stack.App, deployedPayload, waits.CaddyReload); err != nil {
+		if err := rootStackPublishTraffic(plan.Stack.App, deployedPayload, waits.CaddyReload); err != nil {
 			return err
 		}
 		if plan.Action == "stack-rollback" {
@@ -1273,7 +1311,7 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 			// The coordinator fences stack-apply when OperationApp is absent. The
 			// signed client always sets it, so the concurrent path must acquire its
 			// own sole-operation window around each registry deletion pass.
-			return sweepAfterRootPromotion(plan.Stack.App, rootRetainedStacksShared, func() error {
+			return rootStackSweep(plan.Stack.App, rootRetainedStacksShared, func() error {
 				return maintainRootRegistry(plan.Stack.App, current, previous, plan.Stack.RegistryCacheBudgetBytes, collect, rootAppStateRoot, rootActionRunsConcurrently(plan), plan.OperationID)
 			}, func() error {
 				return errors.Join(pruneRootImageStore(current, previous), pruneRootInfrastructureImages(current, previous, plan.OperationID, rootActionRunsConcurrently(plan)))
@@ -1281,7 +1319,7 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 		}
 		return nil
 	})
-	if plan.Stack != nil && plan.Stack.Remove {
+	if (plan.Stack != nil && plan.Stack.Remove) || plan.PreDeploy != nil {
 		if known, ok := err.(*coord.KnownOutcomeError); ok {
 			fmt.Fprintln(os.Stderr, rootKnownOutcomeMarker+cleanRootKnownOutcomeReason(known.Error()))
 		}
@@ -5153,7 +5191,8 @@ func removePostgresAppCredentialsAt(stateRoot, secretsRoot, app string, removal 
 	for _, name := range selection.DockerSecrets {
 		keepSecrets[name] = true
 	}
-	roles := map[string]bool{strings.ReplaceAll(app, "-", "_"): true}
+	derivedRole := appname.PostgresIdentifier(app)
+	roles := map[string]bool{derivedRole: true}
 	for _, role := range removal.Roles {
 		roles[role] = true
 	}
@@ -5168,7 +5207,7 @@ func removePostgresAppCredentialsAt(stateRoot, secretsRoot, app string, removal 
 	secretNames := []string{app + "_postgres_password_v1"}
 	secretNames = append(secretNames, removal.Secrets...)
 	for role := range roles {
-		if role != strings.ReplaceAll(app, "-", "_") {
+		if role != derivedRole {
 			secretNames = append(secretNames, managedRoleSecretName(app, role))
 		}
 	}
@@ -6611,11 +6650,14 @@ func runningTaskContainer(service string) (string, error) {
 // write and the reload see no other application's fragment change halfway.
 func applyRootCaddyRoute(app string, payload []byte, reloadTimeout time.Duration) error {
 	return withRootSharedResources(func() error {
-		return applyRootCaddyRouteShared(app, payload, reloadTimeout)
+		deadline := time.Now().Add(reloadTimeout)
+		return applyRootCaddyRouteShared(app, payload, "/opt/shuttle/caddy/conf.d", func() error {
+			return reloadSharedCaddyUntil(deadline)
+		})
 	})
 }
 
-func applyRootCaddyRouteShared(app string, payload []byte, reloadTimeout time.Duration) error {
+func applyRootCaddyRouteShared(app string, payload []byte, dir string, reload func() error) error {
 	fragment, err := caddyRouteFragment(app, payload)
 	if err != nil {
 		return err
@@ -6623,16 +6665,10 @@ func applyRootCaddyRouteShared(app string, payload []byte, reloadTimeout time.Du
 	if fragment == "" {
 		return nil
 	}
-	own := filepath.Join("/opt/shuttle/caddy/conf.d", "50-"+app+".caddy")
-	// Retire the previous generation's fragment for THIS app before writing
-	// ours. The blue/green runner wrote <app>.caddy; the Swarm helper writes
-	// 50-<app>.caddy. Both are imported by the shared Caddyfile glob, so the
-	// two declare the same hostnames and Caddy refuses the whole config with
-	// "ambiguous site definition". Same app, same hostnames, superseded file:
-	// removing it is not a guess.
-	if err := os.Remove(filepath.Join("/opt/shuttle/caddy/conf.d", app+".caddy")); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("retire the superseded Caddy fragment of %s: %w", app, err)
-	}
+	own := filepath.Join(dir, "50-"+app+".caddy")
+	// The blue/green runner used <app>.caddy. Retire that file in the same
+	// transaction as its replacement because Caddy imports both paths.
+	legacy := filepath.Join(dir, app+".caddy")
 	// Anything else that claims our hostnames is NOT ours to delete, but it
 	// must not be discovered by Caddy's parser either.
 	//
@@ -6644,18 +6680,55 @@ func applyRootCaddyRouteShared(app string, payload []byte, reloadTimeout time.Du
 	// the edge kept serving nothing: 502 on every public domain for as long as
 	// it took a human to find two stale files by hand. Failing here, naming
 	// them, turns a 40-minute outage into a one-line fix.
-	if err := detectForeignCaddySiteCollision("/opt/shuttle/caddy/conf.d", own, fragment); err != nil {
+	if err := detectForeignCaddySiteCollision(dir, fragment, own, legacy); err != nil {
 		return err
 	}
-	if err := writeRootFile(own, []byte(fragment), 0o644); err != nil {
+	previous, err := os.ReadFile(own)
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return reloadSharedCaddy(reloadTimeout)
+	previousLegacy, err := os.ReadFile(legacy)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return applyCaddyFragment(func() error {
+		if previousLegacy != nil {
+			if err := removeDestroyRouteAndSync(legacy); err != nil {
+				return fmt.Errorf("retire the superseded Caddy fragment of %s: %w", app, err)
+			}
+		}
+		return writeRootFile(own, []byte(fragment), 0o644)
+	}, func() error {
+		var legacyErr error
+		if previousLegacy != nil {
+			legacyErr = writeRootFile(legacy, previousLegacy, 0o644)
+		}
+		if previous == nil {
+			return errors.Join(legacyErr, removeDestroyRouteAndSync(own))
+		}
+		return errors.Join(legacyErr, writeRootFile(own, previous, 0o644))
+	}, reload)
+}
+
+// applyCaddyFragment restores the import tree when writing or reloading fails.
+func applyCaddyFragment(write, restore, reload func() error) error {
+	if err := write(); err != nil {
+		// A rename can succeed before a directory fsync fails.
+		return errors.Join(err, restore())
+	}
+	if err := reload(); err != nil {
+		restoreErr := restore()
+		if restoreErr == nil {
+			restoreErr = reload()
+		}
+		return errors.Join(err, restoreErr)
+	}
+	return nil
 }
 
 // detectForeignCaddySiteCollision fails when another fragment in the same
 // directory already declares one of the addresses this app is about to claim.
-func detectForeignCaddySiteCollision(dir, own, fragment string) error {
+func detectForeignCaddySiteCollision(dir, fragment string, owned ...string) error {
 	claimed := map[string]bool{}
 	for _, address := range caddyFragmentSiteAddresses(fragment) {
 		claimed[address] = true
@@ -6668,7 +6741,7 @@ func detectForeignCaddySiteCollision(dir, own, fragment string) error {
 		return fmt.Errorf("scan %s: %w", dir, err)
 	}
 	for _, entry := range entries {
-		if entry == own {
+		if slices.Contains(owned, entry) {
 			continue
 		}
 		content, err := os.ReadFile(entry)
@@ -6883,6 +6956,10 @@ func withCoordinatedRootPhase(plan rootplan.Plan, run func(context.Context) erro
 }
 
 func withCoordinatedRootPhaseStarted(plan rootplan.Plan, phaseStarted func(), run func(context.Context) error) error {
+	return withCoordinatedRootNamedPhase(plan, plan.Action, phaseStarted, run)
+}
+
+func withCoordinatedRootNamedPhase(plan rootplan.Plan, name string, phaseStarted func(), run func(context.Context) error) error {
 	if plan.OperationID == "" {
 		return errors.New("root helper requires the durable operation coordination capability")
 	}
@@ -6895,7 +6972,7 @@ func withCoordinatedRootPhaseStarted(plan rootplan.Plan, phaseStarted func(), ru
 	request := coord.PhaseRequest{
 		ID: plan.OperationID, Kind: plan.OperationKind, App: plan.OperationApp,
 		Principal: plan.OperatorKeyFingerprint, OwnerKeyFingerprint: plan.OperatorKeyFingerprint,
-		Host: plan.RequiredHostFingerprint, Name: plan.Action, PlanExpiresAt: expires,
+		Host: plan.RequiredHostFingerprint, Name: name, PlanExpiresAt: expires,
 		HostIdentity: plan.RequiredHostFingerprint,
 		Validate: func(record coord.Record) error {
 			if err := rootCoordinatedIdentityVerifier(plan); err != nil {
@@ -6926,7 +7003,11 @@ func withCoordinatedRootPhaseStarted(plan rootplan.Plan, phaseStarted func(), ru
 		if err := rootCoordinatedMutationGuard(plan.Action); err != nil {
 			return err
 		}
-		return withRootOperationWatchdog(func() error { return run(phase) })
+		budget := rootOperationBudget
+		if name == "stack-apply" && plan.PreDeploy != nil {
+			budget += time.Duration(plan.PreDeploy.TimeoutSeconds)*time.Second + 30*time.Second
+		}
+		return withRootOperationWatchdogBudget(budget, func() error { return run(phase) })
 	})
 	if _, known := err.(*coord.KnownOutcomeError); known && plan.Action == "helper-update" && plan.OperationKind == "helper-update" {
 		// The candidate policy refused before replacement and its admission was
@@ -7017,17 +7098,21 @@ func collectRootRegistryGarbageAlone(app, operationID string) error {
 }
 
 func withRootOperationWatchdog(run func() error) error {
+	return withRootOperationWatchdogBudget(rootOperationBudget, run)
+}
+
+func withRootOperationWatchdogBudget(budget time.Duration, run func() error) error {
 	rootWatchdogState.Lock()
-	rootWatchdogState.deadline = time.Now().Add(rootOperationBudget)
+	rootWatchdogState.deadline = time.Now().Add(budget)
 	rootWatchdogState.Unlock()
 	defer func() {
 		rootWatchdogState.Lock()
 		rootWatchdogState.deadline = time.Time{}
 		rootWatchdogState.Unlock()
 	}()
-	watchdog := time.AfterFunc(rootOperationBudget, func() {
+	watchdog := time.AfterFunc(budget, func() {
 		rootOperationWatchdogFired()
-		fmt.Fprintf(os.Stderr, "root operation exceeded %s and was aborted so the host stays operable\n", rootOperationBudget)
+		fmt.Fprintf(os.Stderr, "root operation exceeded %s and was aborted so the host stays operable\n", budget)
 		os.Exit(75)
 	})
 	defer watchdog.Stop()

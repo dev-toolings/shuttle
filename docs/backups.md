@@ -28,6 +28,37 @@ impossible. The verification key is the public
 (or the equivalent path under `XDG_CONFIG_HOME`). A key included with an unknown
 archive is not an independent trust anchor.
 
+## Daily native PostgreSQL backups
+
+The host timer writes encrypted cluster-wide `pg_dumpall` archives to
+`/var/backups/shuttle-postgres/*.sql.gz.age`. Set `database.backup.recipient`
+in `config.json` to the public `age1...` value from `shuttle backup keygen`.
+The installed Shuttle helper verifies the gzip stream while encrypting it.
+The timer deletes old top-level `*.sql.gz` files after publishing a complete,
+durable encrypted archive. An unsuccessful dump leaves those old files in place.
+`shuttle doctor` checks the timer and looks for recent encrypted archives.
+
+To test recovery, copy an encrypted archive to an isolated recovery host with
+the source PostgreSQL major, `age`, and `gzip`. Keep the private identity off
+the source host. Before importing, verify the entire archive and prepare a
+fresh native cluster with a bootstrap superuser name absent from the source
+cluster. Use that cluster's private Unix socket and dedicated port.
+
+```bash
+set -e -o pipefail
+archive=/private/recovery/TIMESTAMP-SUFFIX.sql.gz.age
+identity=/private/recovery/shuttle-recovery.agekey
+age --decrypt --identity "$identity" "$archive" | gzip -t
+
+age --decrypt --identity "$identity" "$archive" | gzip -dc | \
+  psql -X --set=ON_ERROR_STOP=1 --host="$RECOVERY_SOCKET" \
+    --port="$RECOVERY_PORT" --username="$RECOVERY_SUPERUSER" --dbname=postgres
+```
+
+These SQL archives contain roles, password hashes, and all databases. Review
+the restored roles and database contents in isolation. Keep an independent
+encrypted copy outside the source host if recovery must survive its loss.
+
 ## Create and verify
 
 ```sh
