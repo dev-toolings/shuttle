@@ -18,7 +18,8 @@
   stack Docker would reject never runs its migration.
 - PostgreSQL role passwords go to `psql` through stdin, never through process
   arguments. `setup` keeps the other rules of `pg_hba.conf` and manages one
-  block at the end of the file; it refuses, without changing anything, an
+  block: it appends a new block at the end of the file or replaces the existing
+  one in place. It refuses, without changing anything, an
   earlier rule that would shadow Shuttle's access.
 - A failed post-deploy ready probe restores the previous release. A rejected
   Caddy reload restores the previous route fragment.
