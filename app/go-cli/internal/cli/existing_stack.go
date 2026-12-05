@@ -251,15 +251,8 @@ func deployExistingStack(cfg *existingStackConfig, dryRun bool) (deployErr error
 	if err != nil {
 		return err
 	}
-	for i := range plan.Builds {
-		plan.Builds[i].CacheImage = ""
-		plan.Builds[i].BuildCacheImage = ""
-		if _, err := os.Stat(plan.Builds[i].Spec.Dockerfile); err != nil {
-			return fmt.Errorf("build %s Dockerfile: %w", plan.Builds[i].Service, err)
-		}
-		if err := refuseIgnoredSecretsInBuildContext(*plan.Builds[i].Spec); err != nil {
-			return err
-		}
+	if err := prepareExistingStackBuilds(plan); err != nil {
+		return err
 	}
 	tags := localPublishedImageTags(plan)
 	output.Header("Existing stack %s on %s (%s)", cfg.Stack, cfg.Server.Host, platform)
@@ -418,6 +411,23 @@ func deployExistingStack(cfg *existingStackConfig, dryRun bool) (deployErr error
 		return err
 	}
 	output.OK("Existing stack %s upgraded to %s; all %d service image digests verified", cfg.Stack, version, len(serviceNames))
+	return nil
+}
+
+func prepareExistingStackBuilds(plan buildPlan) error {
+	for i := range plan.Builds {
+		build := &plan.Builds[i]
+		build.CacheImage = ""
+		build.BuildCacheImage = ""
+		spec := *build.Spec
+		spec.Dockerfile = resolveBuildDockerfile(spec)
+		if _, err := os.Stat(spec.Dockerfile); err != nil {
+			return fmt.Errorf("build %s Dockerfile: %w", build.Service, err)
+		}
+		if err := refuseIgnoredSecretsInBuildContext(spec); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -81,6 +81,31 @@ func TestExistingStackManifestContainsOnlyResolvedImmutableImages(t *testing.T) 
 	}
 }
 
+func TestExistingStackPrecheckUsesContextDockerfileIgnore(t *testing.T) {
+	dir := gitContext(t, ".env.local\n", "", "Dockerfile", "api/Dockerfile", "api/.env.local")
+	t.Chdir(dir)
+	ignore := filepath.Join("api", "Dockerfile.dockerignore")
+	if err := os.WriteFile(ignore, []byte(".env.local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan := buildPlan{Builds: []plannedBuild{{
+		Service: "web",
+		Spec:    &buildSpec{Context: "api", Dockerfile: "Dockerfile"},
+	}}}
+	if err := prepareExistingStackBuilds(plan); err != nil {
+		t.Fatalf("the context Dockerfile excludes the secret: %v", err)
+	}
+	if err := os.WriteFile("Dockerfile.dockerignore", []byte(".env.local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ignore); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareExistingStackBuilds(plan); err == nil || !strings.Contains(err.Error(), ".env.local") {
+		t.Fatalf("the root Dockerfile ignore file must not hide a leak from api/Dockerfile, got %v", err)
+	}
+}
+
 func TestExistingStackApplyUsesConfiguredTimeoutWithoutTransfer(t *testing.T) {
 	cfg := existingStackFixture(t)
 	cfg.TimeoutSeconds = 600
