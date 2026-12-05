@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -40,14 +41,15 @@ func gitContext(t *testing.T, gitignore, dockerignore string, files ...string) s
 // same tree with the file excluded builds.
 func TestBuildRefusesASecretGitIgnoresButDockerShips(t *testing.T) {
 	dir := gitContext(t, ".env.local\nbackup.sql\n", "node_modules/\n", ".env.local", "backup.sql", "src/app.js")
-	err := refuseIgnoredSecretsInBuildContext(buildSpec{Context: dir, Dockerfile: "Dockerfile"})
+	spec := buildSpec{Context: dir, Dockerfile: filepath.Join(dir, "Dockerfile")}
+	err := refuseIgnoredSecretsInBuildContext(spec)
 	if err == nil || !strings.Contains(err.Error(), ".env.local, backup.sql") || !strings.Contains(err.Error(), ".dockerignore") {
 		t.Fatalf("want a refusal naming both files, got %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, ".dockerignore"), []byte(".env.*\n*.sql\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := refuseIgnoredSecretsInBuildContext(buildSpec{Context: dir, Dockerfile: "Dockerfile"}); err != nil {
+	if err := refuseIgnoredSecretsInBuildContext(spec); err != nil {
 		t.Fatalf("excluded secrets must not block the build: %v", err)
 	}
 }
@@ -61,6 +63,38 @@ func TestBuildContextGuardIgnoresWhatIsNotAnOperatorSecret(t *testing.T) {
 	}
 	if err := refuseIgnoredSecretsInBuildContext(buildSpec{Context: t.TempDir()}); err != nil {
 		t.Fatalf("a context outside Git cannot be classified: %v", err)
+	}
+}
+
+func TestBuildContextGuardUsesResolvedDockerfileIgnore(t *testing.T) {
+	dir := gitContext(t, ".env.local\n", "", "Dockerfile", "api/Dockerfile", "api/.env.local")
+	t.Chdir(dir)
+	if err := os.WriteFile("Dockerfile.dockerignore", []byte(".env.local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("api/.dockerignore", []byte("node_modules/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := buildSpec{Context: "api", Dockerfile: "Dockerfile"}
+	var invocation []string
+	options := buildExecutionOptions{HostBuildRun: func(args []string, _ *buildProgressCapture) error {
+		invocation = args
+		return nil
+	}}
+	err := buildImageWithSpecWithOptions(spec, "demo:test", "", false, options)
+	if err == nil || !strings.Contains(err.Error(), ".env.local") || invocation != nil {
+		t.Fatalf("want context secret refused before build, got %v; build called=%t", err, invocation != nil)
+	}
+
+	if err := os.WriteFile("api/Dockerfile.dockerignore", []byte(".env.local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := buildImageWithSpecWithOptions(spec, "demo:test", "", false, options); err != nil {
+		t.Fatal(err)
+	}
+	at := slices.Index(invocation, "-f")
+	if at < 0 || invocation[at+1] != filepath.Join("api", "Dockerfile") {
+		t.Fatalf("build did not use the Dockerfile whose ignore file was checked: %v", invocation)
 	}
 }
 
