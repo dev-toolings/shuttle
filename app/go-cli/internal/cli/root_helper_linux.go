@@ -6611,11 +6611,14 @@ func runningTaskContainer(service string) (string, error) {
 // write and the reload see no other application's fragment change halfway.
 func applyRootCaddyRoute(app string, payload []byte, reloadTimeout time.Duration) error {
 	return withRootSharedResources(func() error {
-		return applyRootCaddyRouteShared(app, payload, reloadTimeout)
+		deadline := time.Now().Add(reloadTimeout)
+		return applyRootCaddyRouteShared(app, payload, "/opt/shuttle/caddy/conf.d", func() error {
+			return reloadSharedCaddyUntil(deadline)
+		})
 	})
 }
 
-func applyRootCaddyRouteShared(app string, payload []byte, reloadTimeout time.Duration) error {
+func applyRootCaddyRouteShared(app string, payload []byte, dir string, reload func() error) error {
 	fragment, err := caddyRouteFragment(app, payload)
 	if err != nil {
 		return err
@@ -6623,16 +6626,10 @@ func applyRootCaddyRouteShared(app string, payload []byte, reloadTimeout time.Du
 	if fragment == "" {
 		return nil
 	}
-	own := filepath.Join("/opt/shuttle/caddy/conf.d", "50-"+app+".caddy")
-	// Retire the previous generation's fragment for THIS app before writing
-	// ours. The blue/green runner wrote <app>.caddy; the Swarm helper writes
-	// 50-<app>.caddy. Both are imported by the shared Caddyfile glob, so the
-	// two declare the same hostnames and Caddy refuses the whole config with
-	// "ambiguous site definition". Same app, same hostnames, superseded file:
-	// removing it is not a guess.
-	if err := os.Remove(filepath.Join("/opt/shuttle/caddy/conf.d", app+".caddy")); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("retire the superseded Caddy fragment of %s: %w", app, err)
-	}
+	own := filepath.Join(dir, "50-"+app+".caddy")
+	// The blue/green runner used <app>.caddy. Retire that file in the same
+	// transaction as its replacement because Caddy imports both paths.
+	legacy := filepath.Join(dir, app+".caddy")
 	// Anything else that claims our hostnames is NOT ours to delete, but it
 	// must not be discovered by Caddy's parser either.
 	//
@@ -6644,18 +6641,55 @@ func applyRootCaddyRouteShared(app string, payload []byte, reloadTimeout time.Du
 	// the edge kept serving nothing: 502 on every public domain for as long as
 	// it took a human to find two stale files by hand. Failing here, naming
 	// them, turns a 40-minute outage into a one-line fix.
-	if err := detectForeignCaddySiteCollision("/opt/shuttle/caddy/conf.d", own, fragment); err != nil {
+	if err := detectForeignCaddySiteCollision(dir, fragment, own, legacy); err != nil {
 		return err
 	}
-	if err := writeRootFile(own, []byte(fragment), 0o644); err != nil {
+	previous, err := os.ReadFile(own)
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return reloadSharedCaddy(reloadTimeout)
+	previousLegacy, err := os.ReadFile(legacy)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return applyCaddyFragment(func() error {
+		if previousLegacy != nil {
+			if err := removeDestroyRouteAndSync(legacy); err != nil {
+				return fmt.Errorf("retire the superseded Caddy fragment of %s: %w", app, err)
+			}
+		}
+		return writeRootFile(own, []byte(fragment), 0o644)
+	}, func() error {
+		var legacyErr error
+		if previousLegacy != nil {
+			legacyErr = writeRootFile(legacy, previousLegacy, 0o644)
+		}
+		if previous == nil {
+			return errors.Join(legacyErr, removeDestroyRouteAndSync(own))
+		}
+		return errors.Join(legacyErr, writeRootFile(own, previous, 0o644))
+	}, reload)
+}
+
+// applyCaddyFragment restores the import tree when writing or reloading fails.
+func applyCaddyFragment(write, restore, reload func() error) error {
+	if err := write(); err != nil {
+		// A rename can succeed before a directory fsync fails.
+		return errors.Join(err, restore())
+	}
+	if err := reload(); err != nil {
+		restoreErr := restore()
+		if restoreErr == nil {
+			restoreErr = reload()
+		}
+		return errors.Join(err, restoreErr)
+	}
+	return nil
 }
 
 // detectForeignCaddySiteCollision fails when another fragment in the same
 // directory already declares one of the addresses this app is about to claim.
-func detectForeignCaddySiteCollision(dir, own, fragment string) error {
+func detectForeignCaddySiteCollision(dir, fragment string, owned ...string) error {
 	claimed := map[string]bool{}
 	for _, address := range caddyFragmentSiteAddresses(fragment) {
 		claimed[address] = true
@@ -6668,7 +6702,7 @@ func detectForeignCaddySiteCollision(dir, own, fragment string) error {
 		return fmt.Errorf("scan %s: %w", dir, err)
 	}
 	for _, entry := range entries {
-		if entry == own {
+		if slices.Contains(owned, entry) {
 			continue
 		}
 		content, err := os.ReadFile(entry)
