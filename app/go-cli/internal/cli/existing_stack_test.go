@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
@@ -930,21 +931,106 @@ func hasCall(calls []string, expected string) bool {
 }
 
 func TestExistingStackFailureSkipsReleaseCleanup(t *testing.T) {
-	cfg := existingStackFixture(t)
-	plan := buildPlan{Builds: []plannedBuild{{Service: "web", Image: "127.0.0.1:5000/platform-web:release"}}, ServiceImages: map[string]string{"web": "127.0.0.1:5000/platform-web:release"}}
-	for _, inspectFails := range []bool{false, true} {
-		err := completeExistingStackRelease(cfg, plan, map[string]string{"web": "expected-digest"}, func(command string) (string, error) {
-			if command != cfg.docker("service", "inspect", "--format", "{{.Spec.TaskTemplate.ContainerSpec.Image}}", "platform_web") {
-				t.Fatalf("cleanup ran after failed verification: %s", command)
+	synctest.Test(t, func(t *testing.T) {
+		cfg := existingStackFixture(t)
+		plan := buildPlan{Builds: []plannedBuild{{Service: "web", Image: "127.0.0.1:5000/platform-web:release", Services: []string{"web"}}}}
+		digest := cfg.Registry + "/platform-web@sha256:" + strings.Repeat("a", 64)
+		for _, inspectFails := range []bool{false, true} {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			err := completeExistingStackRelease(ctx, cfg, plan, map[string]string{"web": digest}, func(_ context.Context, command string) (string, error) {
+				switch command {
+				case cfg.docker("service", "ls", "--filter", "label=com.docker.stack.namespace=platform", "--format", rootServiceRosterFormat):
+					return "platform_web\treplicated\t1/1", nil
+				case cfg.docker("service", "inspect", "--format", "{{.Spec.TaskTemplate.ContainerSpec.Image}}", "platform_web"):
+					if inspectFails {
+						return "", fmt.Errorf("inspection failed")
+					}
+					return "wrong-digest", nil
+				default:
+					t.Fatalf("cleanup ran after failed verification: %s", command)
+					return "", nil
+				}
+			})
+			cancel()
+			if err == nil {
+				t.Fatal("failed verification accepted")
 			}
-			if inspectFails {
-				return "", fmt.Errorf("inspection failed")
-			}
-			return "wrong-digest", nil
-		})
-		if err == nil {
-			t.Fatal("failed verification accepted")
 		}
+	})
+}
+
+func TestExistingStackWaitsForRunningDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		converge bool
+	}{
+		{name: "old digest times out"},
+		{name: "waits for new replicas and old task shutdown", converge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := existingStackFixture(t)
+				repo := cfg.Registry + "/platform-web"
+				want := repo + "@sha256:" + strings.Repeat("a", 64)
+				old := repo + "@sha256:" + strings.Repeat("b", 64)
+				tagged := repo + ":release@" + rootImageDigest(want)
+				plan := buildPlan{Builds: []plannedBuild{{Service: "web", Image: repo + ":release", Services: []string{"web"}}}}
+				task := func(id, desired, state, image string) string {
+					return fmt.Sprintf(`{"ID":%q,"DesiredState":%q,"Status":{"State":%q},"Spec":{"ContainerSpec":{"Image":%q}}}`, id, desired, state, image)
+				}
+				poll := 0
+				cleanup := false
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				remote := existingRetentionRemote{t: t, cfg: cfg, live: want, task: want}
+				err := completeExistingStackRelease(ctx, cfg, plan, map[string]string{"web": want}, func(probeCtx context.Context, command string) (string, error) {
+					switch command {
+					case cfg.docker("service", "ls", "--filter", "label=com.docker.stack.namespace=platform", "--format", rootServiceRosterFormat):
+						if probeCtx != ctx {
+							t.Fatal("verification probe did not receive the convergence deadline")
+						}
+						poll++
+						return "platform_web\treplicated\t1/2", nil
+					case cfg.docker("service", "inspect", "--format", "{{.Spec.TaskTemplate.ContainerSpec.Image}}", "platform_web"):
+						return tagged, nil
+					case cfg.docker("service", "ps", "--no-trunc", "-q", "platform_web"):
+						if !tc.converge || poll <= 2 {
+							return "task1", nil
+						}
+						return "task1\ntask2\ntask3", nil
+					case cfg.docker("inspect", "--type", "task", "task1"):
+						ref := old
+						if tc.converge && poll == 2 {
+							ref = tagged
+						}
+						return "[" + task("task1", "running", "running", ref) + "]", nil
+					case cfg.docker("inspect", "--type", "task", "task1", "task2", "task3"):
+						state := "running"
+						if poll >= 4 {
+							state = "shutdown"
+						}
+						return "[" + strings.Join([]string{
+							task("task1", "running", "running", tagged),
+							task("task2", "running", "running", want),
+							task("task3", "shutdown", state, old),
+						}, ",") + "]", nil
+					default:
+						if !tc.converge || poll < 4 {
+							t.Fatalf("release cleanup started before convergence: %s", command)
+						}
+						cleanup = true
+						return remote.run(command)
+					}
+				})
+				if tc.converge {
+					if err != nil || !cleanup || poll != 4 {
+						t.Fatalf("polls = %d, cleanup = %t, error = %v; want convergence on poll 4", poll, cleanup, err)
+					}
+				} else if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "platform_web task task1 has a different image digest") {
+					t.Fatalf("expected the deadline to report the old running task, got %v", err)
+				}
+			})
+		})
 	}
 }
 
