@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
 )
 
 func existingStackFixture(t *testing.T) *existingStackConfig {
@@ -74,6 +77,28 @@ func TestExistingStackManifestContainsOnlyResolvedImmutableImages(t *testing.T) 
 		if _, err := existingStackManifest(map[string]string{"PLATFORM_WEB_IMAGE": "web"}, map[string]string{"web": image}); err == nil {
 			t.Fatalf("accepted mutable or missing image %q", image)
 		}
+	}
+}
+
+func TestExistingStackApplyUsesConfiguredTimeoutWithoutTransfer(t *testing.T) {
+	cfg := existingStackFixture(t)
+	cfg.TimeoutSeconds = 600
+	start := time.Now()
+	called := false
+	err := cfg.applyExistingStack("/run/images.env", "release", func(ctx context.Context, command string, _ []byte) ssh.Result {
+		called = true
+		deadline, ok := ctx.Deadline()
+		want := time.Duration(cfg.TimeoutSeconds) * time.Second
+		if !ok || deadline.Before(start.Add(want)) || deadline.After(time.Now().Add(want)) {
+			t.Fatalf("apply deadline = %v (set: %t), want %v from apply start", deadline, ok, want)
+		}
+		if !strings.Contains(command, "--manifest=/run/images.env") {
+			t.Fatalf("expected the manifest in the apply command, got %s", command)
+		}
+		return ssh.Result{}
+	})
+	if !called || err != nil {
+		t.Fatalf("apply called = %t, error = %v", called, err)
 	}
 }
 

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -348,8 +349,8 @@ func deployExistingStack(cfg *existingStackConfig, dryRun bool) (deployErr error
 		if result.Code != 0 || saveErr != nil {
 			return fmt.Errorf("image transfer failed (save: %v): %s", saveErr, strings.TrimSpace(result.Stderr))
 		}
-		client.SetOperationTimeout(time.Duration(cfg.TimeoutSeconds) * time.Second)
 	}
+	client.SetOperationTimeout(time.Duration(cfg.TimeoutSeconds) * time.Second)
 	digests := map[string]string{}
 	for _, build := range plan.Builds {
 		if running := reused[build.Service]; running != "" {
@@ -407,19 +408,28 @@ func deployExistingStack(cfg *existingStackConfig, dryRun bool) (deployErr error
 	if result := client.UploadContent(manifest, manifestPath, 0600); result.Code != 0 {
 		return fmt.Errorf("upload manifest: %s", result.Stderr)
 	}
-	apply := existingStackArgv(cfg.Apply, map[string]string{"manifest": manifestPath, "version": version})
-	if cfg.Server.Sudo {
-		apply = "sudo -n -- " + apply
-	}
-	output.Step("Applying the platform's declared upgrade; backup, migrations and rollback remain platform-owned...")
-	result := client.Run(apply)
-	if result.Code != 0 {
-		return fmt.Errorf("platform upgrade failed; inspect the platform's rollback state: %s", strings.TrimSpace(result.Stderr))
+	if err := cfg.applyExistingStack(manifestPath, version, client.RunWithStdinContext); err != nil {
+		return err
 	}
 	if err := completeExistingStackRelease(cfg, plan, digests, run); err != nil {
 		return err
 	}
 	output.OK("Existing stack %s upgraded to %s; all %d service image digests verified", cfg.Stack, version, len(serviceNames))
+	return nil
+}
+
+func (cfg *existingStackConfig) applyExistingStack(manifestPath, version string, run func(context.Context, string, []byte) ssh.Result) error {
+	apply := existingStackArgv(cfg.Apply, map[string]string{"manifest": manifestPath, "version": version})
+	if cfg.Server.Sudo {
+		apply = "sudo -n -- " + apply
+	}
+	output.Step("Applying the platform's declared upgrade; backup, migrations and rollback remain platform-owned...")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.TimeoutSeconds)*time.Second)
+	defer cancel()
+	result := run(ctx, apply, nil)
+	if result.Code != 0 {
+		return fmt.Errorf("platform upgrade failed; inspect the platform's rollback state: %s", strings.TrimSpace(result.Stderr))
+	}
 	return nil
 }
 
