@@ -74,6 +74,9 @@ func checkSudoLogging(adapter execx.Adapter) CheckResult {
 		Remediation: "Review the Defaults entries that disable event logging, then validate the policy with visudo -c."}
 
 	res := adapter.Run("LC_ALL=C /usr/bin/sudo -V", 3*time.Second)
+	if res.Stderr != "" {
+		return unavailableResult(result, "sudo -V reported a diagnostic while identifying the sudo implementation.")
+	}
 	version, _, _ := strings.Cut(res.Stdout, "\n")
 	if res.ExitCode != 0 || !strings.HasPrefix(strings.TrimRight(version, " \t\r"), "Sudo version ") {
 		return unavailableResult(result, "sudo-rs or unknown sudo implementation: logging is not configured through classic Defaults")
@@ -91,8 +94,8 @@ done`, time.Second)
 		return unavailableResult(result, "Classic sudo requires both visudo and cvtsudoers to verify logging.")
 	}
 
-	if res = adapter.Run("LC_ALL=C exec "+tools[0]+" -c", 3*time.Second); res.ExitCode != 0 {
-		return unavailableResult(result, "visudo -c could not validate the sudoers policy.")
+	if res = adapter.Run("LC_ALL=C exec "+tools[0]+" -c", 3*time.Second); res.ExitCode != 0 || res.Stderr != "" {
+		return unavailableResult(result, "visudo -c failed or reported a diagnostic while validating the sudoers policy.")
 	}
 	res = adapter.Run("LC_ALL=C exec "+tools[1]+" -c /dev/null -i sudoers -f csv -d all -s aliases,privileges /etc/sudoers", 5*time.Second)
 	if res.ExitCode != 0 || res.Stderr != "" {
@@ -109,37 +112,65 @@ done`, time.Second)
 
 	settings := map[string]string{
 		"syslog": "", "logfile": "", "log_allowed": "", "log_denied": "",
-		"syslog_goodpri": "", "syslog_badpri": "", "log_servers": "",
+		"syslog_goodpri": "", "syslog_badpri": "",
 	}
+	logServers := make(map[string]struct{})
 	for _, row := range rows[1:] {
-		scope, binding, name, value := row[0], row[1], row[2], row[4]
-		if _, logging := settings[name]; !logging {
+		scope, binding, name, operator, value := row[0], row[1], row[2], row[3], row[4]
+		if _, scalar := settings[name]; !scalar && name != "log_servers" {
 			continue
 		}
 		if scope != "defaults" {
 			return unavailableResult(result, fmt.Sprintf("Sudo logging depends on scoped Defaults for %s binding %q.", scope, binding))
 		}
-		settings[name] = value
+		if name != "log_servers" {
+			settings[name] = value
+			continue
+		}
+		switch operator {
+		case "=":
+			clear(logServers)
+			if value == "false" {
+				continue
+			}
+			fallthrough
+		case "+=":
+			for _, server := range strings.Fields(value) {
+				logServers[server] = struct{}{}
+			}
+		case "-=":
+			for _, server := range strings.Fields(value) {
+				delete(logServers, server)
+			}
+		default:
+			return unavailableResult(result, "cvtsudoers returned an unsupported operator for log_servers.")
+		}
 	}
 
-	localOff := settings["syslog"] == "false" && (settings["logfile"] == "" || settings["logfile"] == "false")
-	if servers := settings["log_servers"]; localOff && servers != "" && servers != "false" {
-		return unavailableResult(result, "Local sudo logging destinations are disabled and the remote destination could not be verified.")
+	var missingLocal []string
+	if logfile := settings["logfile"]; logfile == "" || logfile == "false" {
+		if settings["syslog"] == "false" {
+			missingLocal = append(missingLocal, "syslog and logfile")
+		} else {
+			for _, name := range []string{"syslog_goodpri", "syslog_badpri"} {
+				switch strings.ToLower(settings[name]) {
+				case "false", "none":
+					missingLocal = append(missingLocal, name)
+				}
+			}
+		}
 	}
 
 	var disabled []string
-	if localOff {
-		disabled = append(disabled, "syslog and logfile")
-	}
 	for _, name := range []string{"log_allowed", "log_denied"} {
 		if settings[name] == "false" {
 			disabled = append(disabled, name)
 		}
 	}
-	for _, name := range []string{"syslog_goodpri", "syslog_badpri"} {
-		if value := strings.ToLower(settings[name]); value == "false" || value == "none" {
-			disabled = append(disabled, name)
-		}
+	if len(logServers) == 0 {
+		disabled = append(disabled, missingLocal...)
+	} else if len(disabled) == 0 && len(missingLocal) > 0 {
+		return unavailableResult(result, "Local sudo logging destinations are disabled for at least one event class and the remote destination could not be verified.")
 	}
 	if len(disabled) > 0 {
 		result.Status = Failed

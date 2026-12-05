@@ -48,14 +48,18 @@ configuration, a check can be skipped or not applicable.
 
 `security.sudo_logging_disabled` detects classic sudo and uses `visudo -c`
 and the `Defaults` CSV from `cvtsudoers` to check the event logging
-configuration. The last global value for each setting wins. A logging setting
-in scoped `Defaults` leaves the check unverified and names the binding.
+configuration. The last global value wins for scalar settings. The check
+applies `=`, `+=`, and `-=` to the `log_servers` list in policy order.
+Each event class (successful or denied) needs an enabled syslog priority or
+a configured log file. The `log_allowed` and `log_denied` settings can disable
+their event class across all destinations. A logging setting in scoped
+`Defaults` leaves the check unverified and names the binding.
 The check also skips sudo-rs, unknown implementations, unavailable tools,
-validation failures, conversion errors or diagnostics, malformed CSV, and
-remote-only logging. Include problems reported by the tools leave the check
-unverified. Missing include directories or omitted files can go undetected
-when the tools emit no diagnostic. A pass confirms the configuration for
-successful and denied events. Delivery to syslog or a log file is outside
+probe failures or stderr from `sudo -V`, `visudo -c`, or `cvtsudoers`,
+malformed CSV, and remote-only logging. Include problems reported by the tools
+leave the check unverified. Missing include directories or omitted files can go
+undetected when the tools emit no diagnostic. A pass confirms the configuration
+for successful and denied events. Delivery to syslog or a log file is outside
 the check's scope.
 
 Local backups do not protect against losing the whole VPS.
