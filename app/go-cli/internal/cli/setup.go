@@ -1897,12 +1897,13 @@ path = Path(sys.argv[1])
 if path.is_symlink() or not path.is_file():
     sys.exit(f"{path}: expected a regular pg_hba.conf; refusing PostgreSQL setup")
 subnet = ipaddress.ip_network(sys.argv[2])
-private_networks = (ipaddress.ip_network("127.0.0.1/32"), ipaddress.ip_network("::1/128"), subnet)
+managed_networks = (ipaddress.ip_network("127.0.0.1/32"), subnet)
+private_networks = (*managed_networks, ipaddress.ip_network("::1/128"))
 begin = b"# BEGIN SHUTTLE MANAGED POSTGRESQL ACCESS"
 end = b"# END SHUTTLE MANAGED POSTGRESQL ACCESS"
 original = path.read_bytes()
 unmanaged = []
-block_at = first_rule = None
+block_at = None
 in_block = False
 for number, raw in enumerate(original.splitlines(keepends=True), 1):
     line = raw.rstrip(b"\r\n")
@@ -1922,8 +1923,6 @@ for number, raw in enumerate(original.splitlines(keepends=True), 1):
         continue
     rule = line.partition(b"#")[0]
     fields = rule.split()
-    if fields and first_rule is None:
-        first_rule = len(unmanaged)
     unmanaged.append(raw)
     if line.endswith(b"\\") or raw.endswith(b"\r"):
         sys.exit(f"{location}: cannot verify a continued or CR-terminated HBA line; refusing PostgreSQL setup")
@@ -1933,15 +1932,33 @@ for number, raw in enumerate(original.splitlines(keepends=True), 1):
             or len(fields) < 5 or b'"' in rule
             or any(field.startswith(b",") or field.endswith(b",") for field in fields[1:4])):
         sys.exit(f"{location}: cannot verify the existing HBA rule; refusing PostgreSQL setup")
-    if fields[4] == b"reject":
-        continue
-    if fields[4] != b"scram-sha-256":
-        sys.exit(f"{location}: Shuttle requires scram-sha-256 for existing TCP HBA rules; refusing PostgreSQL setup")
-    if b"/" not in fields[3]:
-        sys.exit(f"{location}: cannot verify the HBA address as a CIDR network; refusing PostgreSQL setup")
+    address, method = fields[3:5]
+    network = None
     try:
-        network = ipaddress.ip_network(fields[3].decode("ascii"), strict=False)
+        if b"/" in address:
+            network = ipaddress.ip_network(address.decode("ascii"), strict=False)
+        elif len(fields) >= 6:
+            # PostgreSQL also accepts a numeric IP and a separate netmask.
+            ip = ipaddress.ip_address(address.decode("ascii"))
+            mask = ipaddress.ip_address(fields[4].decode("ascii"))
+            inverted = int(mask) ^ ((1 << ip.max_prefixlen) - 1)
+            if mask.version == ip.version and inverted & (inverted + 1) == 0:
+                network = ipaddress.ip_network((ip, ip.max_prefixlen - inverted.bit_length()), strict=False)
+                method = fields[5]
     except ValueError:
+        pass
+    if (block_at is None and method != b"scram-sha-256"
+            and all(b"all" in field.split(b",") for field in fields[1:3])):
+        if address in (b"all", b"samehost", b"samenet") or (
+                network is not None and any(network.overlaps(private) for private in managed_networks)):
+            sys.exit(f"{location}: HBA rule shadows Shuttle's SCRAM rules; refusing PostgreSQL setup")
+        if network is None:
+            sys.exit(f"{location}: cannot verify whether the HBA address shadows Shuttle's SCRAM rules; refusing PostgreSQL setup")
+    if method == b"reject":
+        continue
+    if method != b"scram-sha-256":
+        sys.exit(f"{location}: Shuttle requires scram-sha-256 for existing TCP HBA rules; refusing PostgreSQL setup")
+    if network is None:
         sys.exit(f"{location}: cannot verify the HBA address as a CIDR network; refusing PostgreSQL setup")
     if not any(network.version == private.version and network.subnet_of(private) for private in private_networks):
         sys.exit(f"{location}: HBA address is outside Shuttle's private networks; refusing PostgreSQL setup")
@@ -1949,9 +1966,9 @@ if in_block:
     sys.exit(f"{path}: unterminated Shuttle managed HBA block; refusing PostgreSQL setup")
 
 # PostgreSQL uses the first matching rule. Replace the managed block in
-# place, or put a new block before the first active rule.
+# place, or append a new block to preserve every existing rule's priority.
 if block_at is None:
-    block_at = len(unmanaged) if first_rule is None else first_rule
+    block_at = len(unmanaged)
 before = b"".join(unmanaged[:block_at])
 if before and not before.endswith(b"\n"):
     before += b"\n"

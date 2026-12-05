@@ -44,11 +44,15 @@ docker() {
 		want     string
 		refusal  string
 	}{
-		{"compatible tenant rules", header + tenantHBA, header + managedHBA + tenantHBA, ""},
-		{"replace the block before a catch-all reject", header + strings.Replace(managedHBA, "172.18.0.0/16", "172.19.0.0/16", 1) + catchAll, header + managedHBA + catchAll, ""},
-		{"insert the block before a catch-all reject", header + catchAll, header + managedHBA + catchAll, ""},
-		{"no trailing newline", strings.TrimSuffix(header+tenantHBA, "\n"), header + managedHBA + strings.TrimSuffix(tenantHBA, "\n"), ""},
-		{"weaker authentication", tenantHBA + "host all all 172.18.0.0/16 trust\n", "", "requires scram-sha-256"},
+		{"targeted reject stays first for accounts and blocked", header + tenantHBA, header + tenantHBA + managedHBA, ""},
+		{"replace the block in place", header + tenantHBA + strings.Replace(managedHBA, "172.18.0.0/16", "172.19.0.0/16", 1) + catchAll, header + tenantHBA + managedHBA + catchAll, ""},
+		{"catch-all reject before a new block", header + catchAll, "", ":3: HBA rule shadows Shuttle"},
+		{"catch-all reject before an existing block", header + catchAll + managedHBA, "", ":3: HBA rule shadows Shuttle"},
+		{"overlapping reject", header + "hostssl all all 172.18.5.0/24 reject\n", "", ":3: HBA rule shadows Shuttle"},
+		{"loopback netmask reject", header + "host all all 127.0.0.0 255.0.0.0 reject\n", "", ":3: HBA rule shadows Shuttle"},
+		{"reject outside managed networks", "host all all 172.19.0.0/16 reject\n", "host all all 172.19.0.0/16 reject\n" + managedHBA, ""},
+		{"no trailing newline", strings.TrimSuffix(header+tenantHBA, "\n"), header + tenantHBA + managedHBA, ""},
+		{"weaker authentication", tenantHBA + "host all all 172.18.0.0/16 trust\n", "", ":5: HBA rule shadows Shuttle"},
 		{"outside private subnets", tenantHBA + "host all all 0.0.0.0/0 scram-sha-256\n", "", "outside Shuttle's private networks"},
 		{"unverified include", tenantHBA + "include_dir conf.d\n", "", "cannot verify"},
 		{"unterminated block", tenantHBA + "# BEGIN SHUTTLE MANAGED POSTGRESQL ACCESS\n", "", "unterminated Shuttle managed HBA block"},
@@ -72,7 +76,7 @@ docker() {
 				return exec.Command("sh", "-c", program, "setup-postgres", conf, hba).CombinedOutput()
 			}
 			if tc.refusal != "" {
-				if out, err := run(); err == nil || !strings.Contains(string(out), tc.refusal) {
+				if out, err := run(); err == nil || !strings.Contains(string(out), tc.refusal) || !strings.Contains(string(out), hba+":") {
 					t.Fatalf("expected refusal %q, got %v: %s", tc.refusal, err, out)
 				}
 				if read(hba) != tc.existing || read(conf) != confBefore {

@@ -358,6 +358,14 @@ addresses the managed database on. A second cluster would land on 5433 and the
 application would keep talking to the first one. `setup` refuses a target
 cluster that is not on 5432 rather than configuring the wrong database.
 
+When setup writes `pg_hba.conf`, it updates an existing Shuttle access block
+in place or appends a new block after the current rules. PostgreSQL uses the
+first matching rule, so earlier database- or role-specific rejects keep their
+priority. Setup reports the file and line and stops before editing either
+PostgreSQL configuration file if an earlier rule for all databases and all
+users overlaps loopback or the Docker gateway subnet and uses a method other
+than SCRAM.
+
 Declaring `database.version` does more than pick a major: it makes the
 application's database **managed**. Shuttle records the PostgreSQL roles and
 databases it creates in `/var/lib/shuttle/apps/<app>/postgres.json`, and
