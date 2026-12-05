@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/output"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
@@ -163,11 +164,9 @@ func reportRootHelperWarnings(stderr string) bool {
 var rootServiceName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
 var rootContainerIDPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
-// rootAppName and rootOperationName restate the CLI's charsets. The helper
-// re-checks every value it is handed, including ones the CLI has already
-// validated: it is a trust boundary, not a second opinion.
+// The helper checks names at its own trust boundary.
 var (
-	rootAppName       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	rootAppName       = regexp.MustCompile("^" + appname.Pattern + "$")
 	rootOperationName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 )
 

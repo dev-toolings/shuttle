@@ -5,13 +5,22 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"strings"
+
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 )
 
 //go:embed source.py
-var SourceScript string
+var sourceScript string
 
 //go:embed restore.py
-var RestoreScript string
+var restoreScript string
+
+const pythonAppNamePattern = "APP_NAME_PATTERN = '" + appname.Pattern + "'\n"
+
+var (
+	SourceScript  = pythonAppNamePattern + sourceScript
+	RestoreScript = pythonAppNamePattern + restoreScript
+)
 
 // PythonCommand keeps both the program and its JSON request separate from
 // shell syntax. It executes only through the root-equivalent operator account.

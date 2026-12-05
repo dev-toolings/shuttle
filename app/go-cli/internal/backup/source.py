@@ -361,7 +361,7 @@ def main(request):
     if request.get("dry_run"):
         return capture(request)
     app = request.get("app", "")
-    if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", app):
+    if not re.fullmatch(APP_NAME_PATTERN, app):
         raise RuntimeError("invalid backup application")
     operation_id = reserve_operation("backup", app, request.get("operation"))
     request["operation_id"] = operation_id
@@ -390,7 +390,7 @@ def capture(request):
         raise RuntimeError("backup requires the configured administrator with sudo -n")
     os.umask(0o077)
     app = request["app"]
-    if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", app):
+    if not re.fullmatch(APP_NAME_PATTERN, app):
         raise RuntimeError("invalid application name")
     version = request["postgres"]
     if version not in (16, 17, 18):

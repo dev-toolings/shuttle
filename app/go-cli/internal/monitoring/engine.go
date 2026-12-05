@@ -13,11 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 )
 
@@ -196,7 +198,7 @@ func MarshalInstalledConfigWithInventory(app string, cfg config.MonitoringConfig
 	if !cfg.Enabled {
 		return nil, errors.New("monitoring.enabled must be true for installation")
 	}
-	if !validApp(app) {
+	if !appPattern.MatchString(app) {
 		return nil, errors.New("invalid monitoring application")
 	}
 	return json.MarshalIndent(InstalledConfig{Schema: InstalledSchema, App: app, Monitoring: cfg, RedisConfigured: redis, RabbitMQConfigured: rabbitmq, PostgresVersion: postgresVersion, PostgresCluster: postgresCluster, SSHPort: sshPort}, "", "  ")
@@ -213,7 +215,7 @@ func DecodeInstalledConfig(body []byte) (InstalledConfig, error) {
 	if decoder.Decode(&extra) != io.EOF {
 		return installed, errors.New("installed monitoring configuration must contain one JSON document")
 	}
-	if installed.Schema != InstalledSchema || !validApp(installed.App) {
+	if installed.Schema != InstalledSchema || !appPattern.MatchString(installed.App) {
 		return installed, errors.New("invalid installed monitoring configuration")
 	}
 	installed.Monitoring.NormalizeMonitoringForApp(installed.App)
@@ -223,17 +225,7 @@ func DecodeInstalledConfig(body []byte) (InstalledConfig, error) {
 	return installed, nil
 }
 
-func validApp(app string) bool {
-	if len(app) == 0 || len(app) > 63 || app[0] < 'a' || app[0] > 'z' {
-		return false
-	}
-	for _, character := range app {
-		if (character < 'a' || character > 'z') && (character < '0' || character > '9') && character != '-' {
-			return false
-		}
-	}
-	return !strings.HasSuffix(app, "-")
-}
+var appPattern = regexp.MustCompile("^" + appname.Pattern + "$")
 
 func (e Engine) Run(ctx context.Context) Report {
 	now := e.Adapters.Now().UTC()

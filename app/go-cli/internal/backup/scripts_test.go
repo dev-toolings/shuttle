@@ -48,19 +48,24 @@ func TestPythonSourceKeepsTheGoReservationUntilArchivePublication(t *testing.T) 
 	c := coord.New(coord.Options{Root: root, LockPath: lock, LockWait: time.Millisecond})
 	key := "SHA256:" + strings.Repeat("a", 43)
 	host := "SHA256:" + strings.Repeat("b", 43)
-	h, err := c.Reserve(context.Background(), coord.Request{Kind: "backup", App: "demo", Principal: key, OwnerKeyFingerprint: key, Host: host})
+	h, err := c.Reserve(context.Background(), coord.Request{Kind: "backup", App: "1demo", Principal: key, OwnerKeyFingerprint: key, Host: host})
 	if err != nil {
 		t.Fatal(err)
 	}
 	provided, _ := json.Marshal(map[string]string{"id": h.ID(), "owner_key_fingerprint": key, "host": host})
-	code := `import source,sys,json
-source.OPERATIONS_ROOT=source.pathlib.Path(sys.argv[1])
-source.OPERATIONS_LOCK=sys.argv[2]
-id=source.reserve_operation("backup","demo",json.loads(sys.argv[3]))
-source.transition_operation(id,"active","source streamed; publication pending",phase="source-capture")
-print(id)
+	code := `import json,pathlib,sys
+source={"__name__":"test_source"}
+exec(sys.argv[1],source)
+source["OPERATIONS_ROOT"]=pathlib.Path(sys.argv[2])
+source["OPERATIONS_LOCK"]=sys.argv[3]
+def capture(request):
+    identifier=request["operation_id"]
+    source["transition_operation"](identifier,"active","source streamed; publication pending",phase="source-capture")
+    print(identifier)
+source["capture"]=capture
+source["main"]({"app":"1demo","operation":json.loads(sys.argv[4])})
 `
-	cmd := exec.Command(python, "-B", "-c", code, root, lock, string(provided))
+	cmd := exec.Command(python, "-B", "-c", code, SourceScript, root, lock, string(provided))
 	body, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Python attach/capture failed: %v %s", err, body)

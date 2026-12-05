@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/backup"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/backuplifecycle"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
@@ -199,7 +200,7 @@ func newBackupCreateCommand() *cobra.Command {
 			databases = append(databases, d.Name)
 		}
 		if len(databases) == 0 {
-			databases = []string{config.DerivedDatabaseIdentifier(cfg.App)}
+			databases = []string{appname.PostgresIdentifier(cfg.App)}
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "Backup %s from %s: native PostgreSQL %d, databases %v, explicit volumes %v.\nThe application's services are stopped during the snapshot, then restored to their original replica counts.\n", cfg.App, host, cfg.Database.Version, databases, volumes)
 		if dryRun {

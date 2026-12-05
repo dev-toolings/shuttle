@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
@@ -416,7 +417,7 @@ func secureStack(body string, cfg *config.Config, webPort string) (string, error
 						// The application's own role is the one already mounted
 						// above; a second secret for it would be a second password
 						// for the same login.
-						if role.Name == config.DerivedDatabaseIdentifier(cfg.App) {
+						if role.Name == appname.PostgresIdentifier(cfg.App) {
 							continue
 						}
 						roleSecret, err := checkedManagedRoleSecretName(cfg.App, role.Name)

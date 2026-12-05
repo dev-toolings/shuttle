@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/execx"
 	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
@@ -5153,7 +5154,8 @@ func removePostgresAppCredentialsAt(stateRoot, secretsRoot, app string, removal 
 	for _, name := range selection.DockerSecrets {
 		keepSecrets[name] = true
 	}
-	roles := map[string]bool{strings.ReplaceAll(app, "-", "_"): true}
+	derivedRole := appname.PostgresIdentifier(app)
+	roles := map[string]bool{derivedRole: true}
 	for _, role := range removal.Roles {
 		roles[role] = true
 	}
@@ -5168,7 +5170,7 @@ func removePostgresAppCredentialsAt(stateRoot, secretsRoot, app string, removal 
 	secretNames := []string{app + "_postgres_password_v1"}
 	secretNames = append(secretNames, removal.Secrets...)
 	for role := range roles {
-		if role != strings.ReplaceAll(app, "-", "_") {
+		if role != derivedRole {
 			secretNames = append(secretNames, managedRoleSecretName(app, role))
 		}
 	}

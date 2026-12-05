@@ -195,6 +195,11 @@ with values for the target. An optional `bay` block is also recognized in a
 Shuttle project configuration. Authority to execute comes from the operator
 copy in `/etc/shuttle/bay`.
 
+Project names follow the [application name rules](configuration.md#application-names)
+and end with a letter or digit to fit the image repository. A name such as
+`2026-api` keeps its prefix in preview stack and image names. Bay reserves
+room for the preview suffix and Docker secrets in generated names.
+
 ```yaml
 app: demo
 bay:
@@ -371,6 +376,8 @@ a Unix socket under `/var/run/postgresql` on port 5432. The relay accepts a
 startup packet only for the exact preview database and role and forwards it
 to this socket. The generated DSN uses SCRAM through the private overlay
 with `sslmode=disable`. Keep PostgreSQL private on the host.
+When a preview stack name starts with a digit, Bay adds `app_` to its generated
+PostgreSQL role and database name.
 
 Before enabling a database profile, the administrator must:
 

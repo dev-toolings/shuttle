@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 )
 
 const (
@@ -41,7 +43,7 @@ const (
 )
 
 var (
-	appPattern     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	appPattern     = regexp.MustCompile("^" + appname.Pattern + "$")
 	attemptPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 	hostKeyPattern = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 	digestPattern  = regexp.MustCompile(`^[a-f0-9]{64}$`)

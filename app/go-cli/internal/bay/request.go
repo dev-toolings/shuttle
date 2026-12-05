@@ -13,7 +13,7 @@ type Request struct {
 }
 
 func (r Request) Validate() error {
-	if !ValidName(r.Project) {
+	if !ValidProjectName(r.Project) {
 		return fmt.Errorf("invalid bay project")
 	}
 	switch r.Action {

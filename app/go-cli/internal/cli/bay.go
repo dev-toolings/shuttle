@@ -193,7 +193,7 @@ func bayProject(project string) (string, error) {
 			project = strings.TrimSuffix(e.Name(), ext)
 		}
 	}
-	if !bay.ValidName(project) {
+	if !bay.ValidProjectName(project) {
 		return "", errors.New("configure a Bay project under /etc/shuttle/bay and select it with --project")
 	}
 	return project, nil

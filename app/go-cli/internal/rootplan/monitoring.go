@@ -3,7 +3,6 @@ package rootplan
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"time"
 )
 
@@ -22,8 +21,6 @@ type BackupStatusOperation struct {
 	OperationID   string `json:"operation_id"`
 	PayloadSHA256 string `json:"payload_sha256"`
 }
-
-var monitoringApp = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 func NewMonitoringInstall(app, payloadDigest, operatorKeyFingerprint, hostFingerprint string, now time.Time, validity time.Duration) (Plan, error) {
 	return newMonitoringPlan("monitor-install", app, payloadDigest, "", operatorKeyFingerprint, hostFingerprint, now, validity)
@@ -57,7 +54,7 @@ func newMonitoringPlan(action, app, payloadDigest, until, operatorKeyFingerprint
 }
 
 func validateMonitoringOperation(operation *MonitoringOperation, action string) error {
-	if operation == nil || !monitoringApp.MatchString(operation.App) || !operationName.MatchString(operation.OperationID) {
+	if operation == nil || !appName.MatchString(operation.App) || !operationName.MatchString(operation.OperationID) {
 		return errors.New("invalid monitoring operation")
 	}
 	switch action {

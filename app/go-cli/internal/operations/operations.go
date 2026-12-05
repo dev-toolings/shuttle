@@ -29,6 +29,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 )
 
 const (
@@ -61,7 +63,7 @@ const (
 var (
 	identifierPattern  = regexp.MustCompile(`^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$`)
 	kindPattern        = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
-	appPattern         = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	appPattern         = regexp.MustCompile("^" + appname.Pattern + "$")
 	servicePattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
 	containerIDPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	fingerprintPattern = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)

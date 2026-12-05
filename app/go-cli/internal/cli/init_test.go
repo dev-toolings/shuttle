@@ -144,6 +144,7 @@ func TestInitMapsApplicationSlugToValidPostgresIdentifier(t *testing.T) {
 	}{
 		{app: "shuttle-smoke", want: "shuttle_smoke"},
 		{app: "2026-api", want: "app_2026_api"},
+		{app: "0026", want: "app_0026"},
 		{app: strings.Repeat("a", 63), want: strings.Repeat("a", 63)},
 		{app: "1" + strings.Repeat("a", 62), want: "app_1" + strings.Repeat("a", 58)},
 	} {
@@ -156,6 +157,9 @@ func TestInitMapsApplicationSlugToValidPostgresIdentifier(t *testing.T) {
 			cfg, err := config.Load(filepath.Join(dir, "config.json"), "")
 			if err != nil {
 				t.Fatalf("load %q config: %v", test.app, err)
+			}
+			if cfg.App != test.app {
+				t.Fatalf("config app = %q, want %q", cfg.App, test.app)
 			}
 			if got := cfg.Database.Roles[0].Name; got != test.want {
 				t.Fatalf("database role for %q = %q, want %q", test.app, got, test.want)

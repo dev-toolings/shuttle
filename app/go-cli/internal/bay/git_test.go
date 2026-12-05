@@ -85,6 +85,25 @@ func TestBaySourcesAreTheResolvedTree(t *testing.T) {
 		t.Fatal("treated unavailable git as absence")
 	}
 }
+
+func TestBayNamesAcceptDigitLeadingApplication(t *testing.T) {
+	request := Request{Action: "ls", Project: "2026-api"}
+	if err := request.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := Names(request.Project, "repo", "feature/example", "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(identity.Stack, "2026-api-p-") || !strings.HasPrefix(identity.Database, "app_2026_api_p_") {
+		t.Fatalf("unexpected preview names: %+v", identity)
+	}
+	request.Project = "2026-api-"
+	if err := request.Validate(); err == nil {
+		t.Fatal("accepted a trailing hyphen in a Bay image repository component")
+	}
+}
+
 func TestBayNamesAndRefSyntax(t *testing.T) {
 	seen := map[string]bool{}
 	for _, b := range []string{"feature/a", "feature-a", "Feature/A", "é", "a" + strings.Repeat("b", 190)} {

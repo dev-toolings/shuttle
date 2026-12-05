@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 )
 
 const (
@@ -49,7 +51,7 @@ const (
 var (
 	sshFingerprint = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 	contentDigest  = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-	appName        = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	appName        = regexp.MustCompile("^" + appname.Pattern + "$")
 	serviceName    = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 	operationName  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 	operationID    = regexp.MustCompile(`^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$`)

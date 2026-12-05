@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 )
 
 type Policy struct {
@@ -106,6 +108,7 @@ var InfraCPU = map[string]int{"redis": 100, "rabbitmq": 500, "meilisearch": 300}
 var InfraMemory = map[string]int{"redis": 64, "rabbitmq": 320, "meilisearch": 512}
 
 var name = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+var projectName = regexp.MustCompile("^" + appname.Pattern + "$")
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var envKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,62}$`)
 var dbName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
@@ -117,8 +120,12 @@ const RelayCPU = 50
 const RelayMemory = 32
 
 func ValidName(s string) bool { return name.MatchString(s) && !strings.HasSuffix(s, "-") }
+
+// ValidProjectName checks the application name used in the Bay image repository.
+func ValidProjectName(s string) bool { return projectName.MatchString(s) && !strings.HasSuffix(s, "-") }
+
 func (p Policy) Validate(project string) error {
-	if !ValidName(project) || !ValidName(p.IdentityRepo) || p.Repositories[p.IdentityRepo] == "" {
+	if !ValidProjectName(project) || !ValidName(p.IdentityRepo) || p.Repositories[p.IdentityRepo] == "" {
 		return errors.New("bay requires a valid project and identity_repo in repositories")
 	}
 	if p.SecretSource != "" && p.SecretSource != "project" && p.SecretSource != "branch" {
@@ -306,7 +313,7 @@ func (p Policy) Services(profile string) ([]string, error) {
 type Identity struct{ Key, Slug, Stack, Database, Host, APIHost string }
 
 func Names(project, repo, branch, domain string) (Identity, error) {
-	if !ValidName(project) || !ValidName(repo) || branch == "" {
+	if !ValidProjectName(project) || !ValidName(repo) || branch == "" {
 		return Identity{}, errors.New("invalid bay identity")
 	}
 	sum := sha256.Sum256([]byte(project + "\x00" + repo + "\x00refs/heads/" + branch))
@@ -339,5 +346,5 @@ func Names(project, repo, branch, domain string) (Identity, error) {
 	if len("api-"+host) > 253 {
 		return Identity{}, errors.New("bay hostname exceeds DNS limits")
 	}
-	return Identity{key, slug, stack, strings.ReplaceAll(stack, "-", "_"), host, "api-" + host}, nil
+	return Identity{key, slug, stack, appname.PostgresIdentifier(stack), host, "api-" + host}, nil
 }

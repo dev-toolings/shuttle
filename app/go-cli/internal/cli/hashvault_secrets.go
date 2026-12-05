@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/ssh"
@@ -74,7 +75,7 @@ const (
 
 var hashvaultID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 var hashvaultKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
-var hashvaultApp = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var hashvaultApp = regexp.MustCompile("^" + appname.Pattern + "$")
 var hashvaultFile = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 var hashvaultService = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 

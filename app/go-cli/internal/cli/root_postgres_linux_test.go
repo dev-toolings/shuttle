@@ -132,6 +132,22 @@ func TestPlanPostgresRemovalKeepsExistingUnrecordedDerivedObjects(t *testing.T) 
 	}
 }
 
+func TestPlanPostgresRemovalUsesDigitLeadingAppsDerivedIdentifier(t *testing.T) {
+	probe := func(name string) (bool, error) {
+		if name != "app_2026_api" {
+			t.Fatalf("PostgreSQL probe name = %q, want app_2026_api", name)
+		}
+		return true, nil
+	}
+	removal, err := planPostgresRemovalWithProbes(t.TempDir(), "2026-api", true, probe, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removal.Roles) != 0 || len(removal.Databases) != 0 || len(removal.Kept) != 2 {
+		t.Fatalf("unrecorded derived objects must be kept, got %#v", removal)
+	}
+}
+
 func TestPlanPostgresRemovalKeepsDerivedObjectsWhenExistenceChecksFail(t *testing.T) {
 	probeErr := errors.New("connection refused")
 	stubRemovalPostgresProbes(t, true,

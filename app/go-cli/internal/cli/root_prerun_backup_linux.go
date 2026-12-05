@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dev-toolings/shuttle/app/go-cli/internal/appname"
 	coord "github.com/dev-toolings/shuttle/app/go-cli/internal/operations"
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 	"gopkg.in/yaml.v3"
@@ -99,7 +100,7 @@ var (
 	preRunMutationGuard  = refuseRootHelperMutationDuringMigration
 )
 
-var preRunArchiveName = regexp.MustCompile(`^([0-9]{8}T[0-9]{6}Z)-([a-z][a-z0-9-]{0,62})-([a-z_][a-z0-9_]{0,62})\.dump$`)
+var preRunArchiveName = regexp.MustCompile(`^([0-9]{8}T[0-9]{6}Z)-(` + appname.Pattern + `)-([a-z_][a-z0-9_]{0,62})\.dump$`)
 
 type rootPreflightRefusal struct{ reason string }
 
@@ -270,7 +271,7 @@ type preRunDatabaseCandidate struct {
 }
 
 func preRunDatabaseCandidates(app string) ([]preRunDatabaseCandidate, error) {
-	derived := strings.ReplaceAll(app, "-", "_")
+	derived := appname.PostgresIdentifier(app)
 	if !rootPostgresIdentifier.MatchString(derived) {
 		return nil, errors.New("derived PostgreSQL identifier is invalid")
 	}
