@@ -96,6 +96,29 @@ func TestHelperCapabilityRefusalNamesHelperUpdateForV0047(t *testing.T) {
 	}
 }
 
+func TestDeployPreflightRefusesLegacyPreDeployHelper(t *testing.T) {
+	cfg := &config.Config{Deploy: config.Deploy{PreDeploy: &config.PreDeploy{Service: "web"}}}
+	legacy := rootHelperCapabilities{
+		Protocol: rootHelperProtocolVersion,
+		Version:  "legacy",
+		Features: []string{
+			capabilityCoordinatedOperations, capabilityInfraImagesAudit, capabilityOperationRefusal,
+			"pre-deploy-oneshot", capabilityStackConvergenceWait,
+		},
+	}
+	required := deployRootHelperCapabilities(cfg)
+	err := rootHelperCapabilityRefusal(legacy, required)
+	if err == nil || !strings.Contains(err.Error(), "pre-deploy-stack-prepare") || !strings.Contains(err.Error(), "shuttle helper update --yes") {
+		t.Fatalf("deploy preflight must refuse the legacy hook helper and explain how to update it: %v", err)
+	}
+	if err := rootHelperCapabilityRefusal(currentRootHelperCapabilities(), required); err != nil {
+		t.Fatalf("deploy preflight must accept the current hook helper: %v", err)
+	}
+	if err := rootHelperCapabilityRefusal(legacy, deployRootHelperCapabilities(&config.Config{})); err != nil {
+		t.Fatalf("deploy without a hook must remain compatible: %v", err)
+	}
+}
+
 func TestEveryRootPlanRequestHasABaselineOrPublishedCapability(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "../rootplan/rootplan.go", nil, 0)
 	if err != nil {

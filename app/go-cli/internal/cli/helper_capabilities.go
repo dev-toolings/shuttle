@@ -70,7 +70,8 @@ const (
 	capabilityHostSecretsOptional = "host-secrets-optional"
 	capabilityHostSecretsEnvFile  = "host-secrets-env-file"
 	capabilityInternalReadyProbe  = "internal-ready-probe"
-	capabilityPreDeployOneshot    = "pre-deploy-oneshot"
+	// Older helpers sign a different hook payload and have no stack-prepare phase.
+	capabilityPreDeployStackPrepare = "pre-deploy-stack-prepare"
 )
 
 var rootHelperCapabilityName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
@@ -158,7 +159,7 @@ func currentRootHelperCapabilities() rootHelperCapabilities {
 		capabilityHostSecretsOptional,
 		capabilityHostSecretsEnvFile,
 		capabilityInternalReadyProbe,
-		capabilityPreDeployOneshot,
+		capabilityPreDeployStackPrepare,
 	}
 	sort.Strings(features)
 	return rootHelperCapabilities{Protocol: rootHelperProtocolVersion, Version: version.Version, Features: features}
@@ -220,9 +221,6 @@ func requiredRootHelperCapabilities(cfg *config.Config) []string {
 	if strings.TrimSpace(cfg.Readiness.ReadyPath) != "" {
 		required = append(required, capabilityInternalReadyProbe)
 	}
-	if cfg.Deploy.PreDeploy != nil {
-		required = append(required, capabilityPreDeployOneshot)
-	}
 	if cfg.UsesHashvaultSecrets() {
 		required = append(required, capabilitySecretsHashvault)
 	}
@@ -255,7 +253,11 @@ func requiredRootHelperCapabilities(cfg *config.Config) []string {
 }
 
 func deployRootHelperCapabilities(cfg *config.Config) []string {
-	return sortedUniqueCapabilities(append(requiredRootHelperCapabilities(cfg), capabilityInfraImagesAudit, capabilityOperationRefusal))
+	required := append(requiredRootHelperCapabilities(cfg), capabilityInfraImagesAudit, capabilityOperationRefusal)
+	if cfg.Deploy.PreDeploy != nil {
+		required = append(required, capabilityPreDeployStackPrepare)
+	}
+	return sortedUniqueCapabilities(required)
 }
 
 // A pre-run backup of a managed database must reach a helper that drops only
