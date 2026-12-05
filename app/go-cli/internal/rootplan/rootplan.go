@@ -189,21 +189,12 @@ type HostSecretBundle struct {
 	Keys    []string `json:"keys"`
 }
 
-// PreDeployOperation runs one command on the image about to be promoted.
-// The command is a list of arguments, never a shell string.
+// PreDeployOperation selects a service in the signed stack and supplies its
+// one-shot command and timeout. The helper derives the job from that service.
 type PreDeployOperation struct {
-	App            string   `json:"app"`
 	Service        string   `json:"service"`
-	Image          string   `json:"image"`
-	Network        string   `json:"network"`
-	Networks       []string `json:"networks,omitempty"`
 	Command        []string `json:"command"`
 	TimeoutSeconds int      `json:"timeout_seconds"`
-	// Environment is the non-secret environment of the service. Secrets stay
-	// in SecretSources. A migration that reads CORE_STAGE from the compose
-	// file never saw it when the job only received secrets.
-	Environment   []string `json:"environment,omitempty"`
-	SecretSources []string `json:"secret_sources,omitempty"`
 }
 
 // ReadyProbeOperation asks the helper to GET a path on the promoted task.
@@ -489,15 +480,8 @@ func NewHashvaultSyncAction(app, operatorKeyFingerprint, hostFingerprint string,
 	return seal(plan)
 }
 
-// NewHostSecretsAction seals a request to publish, as Docker Secrets, the
-// declared keys read from a file the VPS already holds.
-//
-// The keys are sorted so the same configuration always produces the same signed
-// plan, and therefore the same digest in the helper's journal: an operator
-// comparing two deploys should not have to decide whether a reordered list is a
-// different request.
-func NewPreDeployAction(app, service, image, network string, command []string, timeout int, secrets []string, operatorKeyFingerprint, hostFingerprint string, now time.Time, validity time.Duration) (Plan, error) {
-	plan := Plan{Schema: Schema, Action: "pre-deploy-run", GeneratedAt: now.UTC().Format(time.RFC3339), ExpiresAt: now.Add(validity).UTC().Format(time.RFC3339), OperatorUser: "deploy", OperatorKeyFingerprint: operatorKeyFingerprint, RequiredHostFingerprint: hostFingerprint, PreDeploy: &PreDeployOperation{App: app, Service: service, Image: image, Network: network, Command: command, TimeoutSeconds: timeout, SecretSources: secrets}}
+func WithPreDeploy(plan Plan, service string, command []string, timeout int) (Plan, error) {
+	plan.PreDeploy = &PreDeployOperation{Service: service, Command: command, TimeoutSeconds: timeout}
 	return seal(plan)
 }
 
@@ -639,6 +623,22 @@ func validate(plan Plan, signed bool) error {
 	// One action accepts secret material. Restating it here rather than in every
 	// branch means a new action cannot inherit the right to publish credentials
 	// by forgetting to refuse it.
+	if hook := plan.PreDeploy; hook != nil {
+		if plan.Action != "stack-apply" || plan.Stack == nil || plan.Stack.Remove || (plan.OperationKind != "" && plan.OperationKind != "deploy") {
+			return errors.New("only a stack promotion may carry a pre-deploy hook")
+		}
+		if plan.OperationID != "" && plan.OperationApp != plan.Stack.App {
+			return errors.New("pre-deploy hook application does not match the reservation")
+		}
+		if !serviceName.MatchString(hook.Service) || hook.TimeoutSeconds < 1 || hook.TimeoutSeconds > 600 || len(hook.Command) == 0 || len(hook.Command) > 16 {
+			return errors.New("invalid pre-deploy hook")
+		}
+		for _, arg := range hook.Command {
+			if strings.ContainsRune(arg, 0) {
+				return errors.New("invalid pre-deploy command argument")
+			}
+		}
+	}
 	if plan.Secrets != nil && plan.Action != "secrets-apply" {
 		return errors.New("root-operation action does not accept a secrets payload")
 	}
@@ -900,29 +900,6 @@ func validate(plan Plan, signed bool) error {
 		if err := validateMonitoringOperation(plan.Monitoring, plan.Action); err != nil {
 			return err
 		}
-	case "pre-deploy-run":
-		if plan.PreDeploy == nil || plan.Stack != nil || plan.HostSecrets != nil || plan.Secrets != nil {
-			return errors.New("pre-deploy operation is incomplete")
-		}
-		if !appName.MatchString(plan.PreDeploy.App) || !serviceName.MatchString(plan.PreDeploy.Service) {
-			return errors.New("invalid pre-deploy operation")
-		}
-		if plan.PreDeploy.TimeoutSeconds < 1 || plan.PreDeploy.TimeoutSeconds > 600 || len(plan.PreDeploy.Command) == 0 || len(plan.PreDeploy.Command) > 16 {
-			return errors.New("invalid pre-deploy operation")
-		}
-		if strings.ContainsAny(plan.PreDeploy.Image, " \r\n") || plan.PreDeploy.Image == "" || strings.ContainsAny(plan.PreDeploy.Network, " \r\n") || plan.PreDeploy.Network == "" {
-			return errors.New("invalid pre-deploy operation")
-		}
-		for _, network := range plan.PreDeploy.Networks {
-			if network == "" || strings.ContainsAny(network, " \r\n") {
-				return errors.New("invalid pre-deploy operation")
-			}
-		}
-		for _, variable := range plan.PreDeploy.Environment {
-			if variable == "" || strings.ContainsAny(variable, "\r\n") || !strings.Contains(variable, "=") {
-				return errors.New("invalid pre-deploy operation")
-			}
-		}
 	case "ready-probe":
 		if plan.ReadyProbe == nil || plan.Stack != nil || plan.HostSecrets != nil || plan.Secrets != nil {
 			return errors.New("ready probe operation is incomplete")
@@ -999,7 +976,7 @@ func operationBindingMatches(action, kind string) bool {
 		return kind == "rollback" || kind == "deploy"
 	case "stack-reclaim":
 		return kind == "deploy" || kind == "cache-prune"
-	case "secrets-apply", "secrets-host", "secrets-hashvault", "pre-deploy-run", "ready-probe":
+	case "secrets-apply", "secrets-host", "secrets-hashvault", "ready-probe":
 		return kind == "deploy"
 	case "hashvault-sync":
 		return kind == "secrets-sync"

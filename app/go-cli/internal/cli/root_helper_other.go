@@ -43,9 +43,6 @@ func applyRootHostSecrets(rootplan.Plan, io.Writer) error {
 func applyRootReadyProbe(rootplan.Plan) error {
 	return errors.New("shuttle-root is supported only on Linux")
 }
-func applyRootPreDeploy(rootplan.Plan) error {
-	return errors.New("shuttle-root is supported only on Linux")
-}
 
 func applyRootHashvault(rootplan.Plan, []byte, io.Writer) error {
 	return errors.New("shuttle-root is supported only on Linux")

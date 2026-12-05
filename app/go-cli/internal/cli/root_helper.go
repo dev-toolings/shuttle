@@ -382,14 +382,6 @@ func NewRootHelperCommand() *cobra.Command {
 				return errors.New("ready probe operation is incomplete")
 			}
 			err = applyRootReadyProbe(plan)
-		case "pre-deploy-run":
-			if len(payload) != 0 {
-				return errors.New("pre-deploy does not accept a payload")
-			}
-			if plan.PreDeploy == nil {
-				return errors.New("pre-deploy operation is incomplete")
-			}
-			err = applyRootPreDeploy(plan)
 		case "secrets-host":
 			if len(payload) != 0 {
 				return errors.New("host secrets does not accept a payload")

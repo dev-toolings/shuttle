@@ -136,9 +136,6 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 			return "", err
 		}
 	}
-	if err := runPreDeployHook(cfg, client, identity, privateKey, operationID, images, manifest, parsed); err != nil {
-		return "", err
-	}
 	stackConfig := *cfg
 	stackConfig.Secrets.Items = applicationSecretItems(cfg)
 	if manifest.Hashvault != nil {
@@ -159,6 +156,9 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 	// the registry volume, and only a signed figure may authorise it to delete
 	// registry content to get back under that cap.
 	plan, err := rootplan.NewStackAction("stack-apply", cfg.App, rootplan.PayloadDigest([]byte(stack)), cfg.Deploy.PromotionSLOSeconds, cfg.Retention.RegistryCacheBytes(), identity.OperatorKeyFingerprint, identity.HostKeyFingerprint, time.Now(), 5*time.Minute, cfg.ResolvedInfrastructure["registry"])
+	if hook := cfg.Deploy.PreDeploy; err == nil && hook != nil {
+		plan, err = rootplan.WithPreDeploy(plan, hook.Service, hook.Command, hook.TimeoutSeconds)
+	}
 	if err == nil {
 		plan, err = bindOperationPlan(plan, operationID, "deploy", cfg.App)
 	}

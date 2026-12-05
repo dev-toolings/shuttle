@@ -111,7 +111,6 @@ var rootPlanRequestCapabilities = map[string]string{
 	"action:secrets-hashvault":          capabilitySecretsHashvault,
 	"action:secrets-host":               "",
 	"action:ready-probe":                capabilityInternalReadyProbe,
-	"action:pre-deploy-run":             capabilityPreDeployOneshot,
 	"action:stack-apply":                "",
 	"action:stack-reclaim":              "",
 	"action:stack-rollback":             "",

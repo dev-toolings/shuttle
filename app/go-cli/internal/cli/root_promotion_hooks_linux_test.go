@@ -94,3 +94,64 @@ func TestSwarmReadyProbeFailureRestoresPreviousRelease(t *testing.T) {
 		t.Fatalf("release = %q, promotion = %q, deploy error: %v", running, operation.promotion, err)
 	}
 }
+
+func TestPreDeployUsesRenderedServicePolicy(t *testing.T) {
+	const pinned = "127.0.0.1:5000/api-core@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const fixture = `version: "3.8"
+services:
+  web:
+    image: ` + pinned + `
+    environment:
+      - CORE_STAGE=preprod
+      - SHUTTLE_ENV_SECRETS=APP_SECRET
+      - SHUTTLE_ENV_FILE=/run/secrets/shuttle.web.env
+    user: "1001:1002"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: {test: [CMD, "true"]}
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 128M}
+    volumes:
+      - {type: tmpfs, target: /tmp, tmpfs: {size: 67108864}}
+    networks:
+      default: {}
+      edge: {aliases: [web]}
+    secrets:
+      - {source: app_secret, target: APP_SECRET, uid: "1001", gid: "1002", mode: 0400}
+      - {source: env, target: shuttle.web.env, uid: "1001", gid: "1002", mode: 0400}
+      - {source: api-core_postgres_password_v1, target: POSTGRES_PASSWORD, mode: 0400}
+networks:
+  edge: {external: true, name: caddy_network}
+secrets:
+  app_secret: {external: true, name: api-core_app_secret_v0123456789ab}
+  env: {external: {name: api-core_env_v0123456789ab}}
+  api-core_postgres_password_v1: {external: true}
+`
+	hook := rootplan.PreDeployOperation{
+		Service: "web",
+		Command: []string{"php", "bin/console", "doctrine:migrations:migrate", "--no-interaction"},
+	}
+	args, err := preDeployServiceCreateArgs("api-core", hook, []byte(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"--env CORE_STAGE=preprod",
+		"--env SHUTTLE_ENV_SECRETS=APP_SECRET",
+		"--env SHUTTLE_ENV_FILE=/run/secrets/shuttle.web.env",
+		"--secret source=api-core_app_secret_v0123456789ab,target=APP_SECRET,uid=1001,gid=1002,mode=0400",
+		"--secret source=api-core_env_v0123456789ab,target=shuttle.web.env,uid=1001,gid=1002,mode=0400",
+		"--secret source=api-core_postgres_password_v1,target=POSTGRES_PASSWORD,uid=0,gid=0,mode=0400",
+		"--network api-core_default", "--network caddy_network",
+		"--read-only", "--cap-drop ALL", "--user 1001:1002", "--limit-cpu 0.5", "--limit-memory 128M",
+		"--mount type=tmpfs,target=/tmp,tmpfs-size=67108864",
+		"--mode replicated-job", "--restart-condition none",
+		pinned + " php bin/console doctrine:migrations:migrate --no-interaction",
+	} {
+		if !strings.Contains(strings.Join(args, " "), want) {
+			t.Errorf("missing %q in %v", want, args)
+		}
+	}
+}

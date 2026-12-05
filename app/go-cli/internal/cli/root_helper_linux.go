@@ -1056,6 +1056,11 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 			if err := ensureNativePostgres(plan.Stack.App, payload); err != nil {
 				return err
 			}
+			if plan.PreDeploy != nil {
+				if err := runRootStackPreDeploy(phase, plan, payload); err != nil {
+					return err
+				}
+			}
 			// Housekeeping, so its failure is recorded and not fatal: a host
 			// whose task-history setting cannot be read today still deploys,
 			// and the sweep after promotion simply reclaims less until it can.

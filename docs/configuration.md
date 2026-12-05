@@ -977,11 +977,14 @@ public`. A non-2xx fails the promotion. It is not `deploy.availability_url`,
 which stays an HTTP call from the operator's machine and remains forbidden on
 an internal application.
 
-`deploy.pre_deploy` runs once, on the digest that is about to be promoted,
-before `docker stack deploy`. `service` names whose network and secrets are
-used, `command` is an argument list, `timeout_seconds` defaults to 120 and
-cannot exceed 600. A non-zero exit cancels the promotion. The stack that is
-already serving is not touched.
+`deploy.pre_deploy` runs once before `docker stack deploy`. The named
+`service` supplies the job's pinned image, environment, secret targets and
+permissions, network attachments, resource limits, user and writable tmpfs
+mounts. The job drops the service's capabilities, uses its read-only
+filesystem policy and inherits the Swarm daemon's no-new-privileges default.
+The job uses its own network identity. `command` is an argument list and
+`timeout_seconds` defaults to 120 with a maximum of 600. A non-zero exit
+cancels the promotion before any serving task or route is updated.
 
 `services.<name>.replicas` is what Swarm receives. The published service stays
 at one replica. A compose file that names a different replica count for the
