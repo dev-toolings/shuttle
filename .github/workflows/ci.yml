@@ -31,8 +31,8 @@ jobs:
       # Vetting every release target here catches that on the pull request.
       - name: Vet release targets
         run: |
-          for target in darwin/amd64 darwin/arm64 linux/arm64; do
-            GOOS=${target%/*} GOARCH=${target#*/} go vet ./...
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+            CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} go vet ./...
           done
         working-directory: app/go-cli
       # The build-runner supervisor runs on the Linux runner host and needs GNU

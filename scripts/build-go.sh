@@ -68,9 +68,7 @@ build() {
   goos="$1"
   goarch="$2"
   out="$3"
-  cgo=0
-  if [ "$goos" = darwin ]; then cgo=1; fi
-  CGO_ENABLED="$cgo" GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$LDFLAGS" -o "$DIST/$out" ./cmd/shuttle
+  CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$LDFLAGS" -o "$DIST/$out" ./cmd/shuttle
 }
 
 build linux  amd64 shuttle-linux-x64
