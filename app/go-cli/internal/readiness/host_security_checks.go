@@ -66,6 +66,115 @@ printf '%s\n' "$body" | awk 'BEGIN{IGNORECASE=1} /Failed password|Invalid user|a
 	return CheckResult{ID: "security.failed_ssh_logins_recent", Title: "Recent SSH authentication failures stay below the alert threshold", Category: "security", Severity: Medium, Status: ternaryStatus(count < threshold), Summary: ternary(count < threshold, fmt.Sprintf("%d failed SSH authentication event(s) in the last 24 hours.", count), fmt.Sprintf("%d failed SSH authentication events in the last 24 hours exceed the threshold of %d.", count, threshold)), Remediation: "Review the SSH journal, confirm Fail2ban bans offenders, and restrict upstream access if scanning persists.", Evidence: map[string]any{"windowHours": 24, "count": count, "threshold": threshold}}
 }
 
+// checkSudoLogging fails only when the effective sudoers Defaults turn sudo's
+// event log off. Ubuntu and Debian ship no logfile directive because sudo logs
+// to syslog (facility authpriv) by default, so a missing logfile is no finding.
+// Per sudoers(5) of sudo 1.9.17: syslog and logfile are the local event log
+// destinations ("negate to disable"), log_allowed and log_denied are on by
+// default, Defaults apply in order and command-scoped (Defaults!) ones last.
+func checkSudoLogging(adapter execx.Adapter) CheckResult {
+	const id, title = "security.sudo_logging_disabled", "Sudo commands leave an audit trail"
+	command := `test -r /etc/sudoers || exit 2
+cat /etc/sudoers || exit 2
+for f in /etc/sudoers.d/*; do
+  case "${f##*/}" in *~|*.*) continue ;; esac
+  [ -f "$f" ] || continue
+  cat "$f" || exit 2
+done`
+	res := adapter.Run(privilegedCommand(command), 3*time.Second)
+	if res.ExitCode != 0 {
+		return skippedPrivateCheck(id, title, "The sudoers policy cannot be read with available privilege.")
+	}
+	type defaultsEntry struct {
+		scope  string
+		params []string
+	}
+	entries := []defaultsEntry{}
+	scopes := []string{"Defaults"}
+	seen := map[string]bool{"Defaults": true}
+	comment := regexp.MustCompile(`(^|\s)#.*`)
+	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\\\n", " "), "\n") {
+		line = strings.TrimSpace(comment.ReplaceAllString(line, ""))
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !strings.HasPrefix(fields[0], "Defaults") {
+			continue
+		}
+		entries = append(entries, defaultsEntry{fields[0], strings.Split(line[len(fields[0]):], ",")})
+		if !seen[fields[0]] {
+			seen[fields[0]] = true
+			scopes = append(scopes, fields[0])
+		}
+	}
+	disabled := []string{}
+	destinations := []string{}
+	for _, scope := range scopes {
+		syslog, logfile, allowed, denied := "authpriv", "", true, true
+		apply := func(params []string) {
+			for _, param := range params {
+				param = strings.TrimSpace(param)
+				name := strings.TrimLeft(param, "!")
+				negated := (len(param)-len(name))%2 == 1
+				name, value, _ := strings.Cut(name, "=")
+				value = strings.Trim(strings.TrimSpace(value), `"`)
+				switch strings.TrimSpace(name) {
+				case "syslog":
+					if negated {
+						syslog = ""
+					} else if value != "" {
+						syslog = value
+					}
+				case "logfile":
+					if negated {
+						logfile = ""
+					} else if value != "" {
+						logfile = value
+					}
+				case "log_allowed":
+					allowed = !negated
+				case "log_denied":
+					denied = !negated
+				}
+			}
+		}
+		commandScoped := strings.HasPrefix(scope, "Defaults!")
+		for _, entry := range entries {
+			if entry.scope == "Defaults" || (entry.scope == scope && !commandScoped) {
+				apply(entry.params)
+			}
+		}
+		for _, entry := range entries {
+			if commandScoped && entry.scope == scope {
+				apply(entry.params)
+			}
+		}
+		reasons := []string{}
+		if syslog == "" && logfile == "" {
+			reasons = append(reasons, "!syslog with no logfile")
+		}
+		if !allowed {
+			reasons = append(reasons, "!log_allowed")
+		}
+		if !denied {
+			reasons = append(reasons, "!log_denied")
+		}
+		if len(reasons) > 0 {
+			disabled = append(disabled, scope+": "+strings.Join(reasons, ", "))
+		}
+		if scope == "Defaults" {
+			if syslog != "" {
+				destinations = append(destinations, "syslog facility "+syslog)
+			}
+			if logfile != "" {
+				destinations = append(destinations, "logfile "+logfile)
+			}
+		}
+	}
+	return CheckResult{ID: id, Title: title, Category: "security", Severity: Medium, Status: ternaryStatus(len(disabled) == 0),
+		Summary:     ternary(len(disabled) == 0, "sudo logs commands to "+strings.Join(destinations, " and ")+".", "sudoers Defaults turn sudo logging off for: "+strings.Join(disabled, "; ")+"."),
+		Remediation: "Remove the Defaults entries that negate syslog, log_allowed or log_denied, or set Defaults logfile=/var/log/sudo.log, then validate with visudo -c.",
+		Evidence:    map[string]any{"destinations": destinations, "disabled": disabled}}
+}
+
 func checkFailedSystemdUnits(adapter execx.Adapter) CheckResult {
 	res := adapter.Run("systemctl --failed --no-legend --plain 2>/dev/null", 3*time.Second)
 	if res.ExitCode != 0 {

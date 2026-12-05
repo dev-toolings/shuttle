@@ -418,6 +418,44 @@ func checkMemoryLow(adapter execx.Adapter) CheckResult {
 	}
 }
 
+// checkCPULoadHigh warns when the 15-minute load average reaches one per core.
+func checkCPULoadHigh(adapter execx.Adapter) CheckResult {
+	res := adapter.Run("cut -d ' ' -f 3 /proc/loadavg && nproc", 2*time.Second)
+	parts := strings.Fields(strings.TrimSpace(res.Stdout))
+	if res.ExitCode != 0 || len(parts) < 2 {
+		return CheckResult{
+			ID: "system.cpu_load_high", Title: "CPU load has enough headroom",
+			Category: "system", Severity: Medium, Status: Skipped,
+			Summary: "/proc/loadavg or nproc is not available or returned no data.",
+		}
+	}
+	load15, loadErr := strconv.ParseFloat(parts[0], 64)
+	cores, coresErr := strconv.Atoi(parts[1])
+	if loadErr != nil || coresErr != nil || load15 < 0 || cores <= 0 {
+		return CheckResult{
+			ID: "system.cpu_load_high", Title: "CPU load has enough headroom",
+			Category: "system", Severity: Medium, Status: Skipped,
+			Summary: "Could not parse the load average or core count.",
+		}
+	}
+	perCore := load15 / float64(cores)
+	status := Passed
+	severity := Medium
+	if perCore >= 2 {
+		status = Failed
+		severity = High
+	} else if perCore >= 1 {
+		status = Failed
+	}
+	return CheckResult{
+		ID: "system.cpu_load_high", Title: "CPU load has enough headroom",
+		Category: "system", Severity: severity, Status: status,
+		Summary:     fmt.Sprintf("15-minute load average is %.2f on %d cores (%.2f per core).", load15, cores, perCore),
+		Remediation: "Find the processes or containers using the most CPU and reduce their work, or move to a VPS with more cores.",
+		Evidence:    map[string]any{"load15": load15, "cores": cores, "loadPerCore": perCore},
+	}
+}
+
 // checkDockerPublishedSensitivePorts inspects docker port mappings and flags
 // containers publishing sensitive ports on public interfaces.
 func checkDockerPublishedSensitivePorts(adapter execx.Adapter) CheckResult {

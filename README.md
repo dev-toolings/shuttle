@@ -279,7 +279,8 @@ blobs. Rollback completes inside the platform apply command before cleanup runs.
   systemd units before SSH hardening. The previous SSH configuration is restored
   by a signed operation if the post-hardening audit fails.
 - `doctor` also checks required reboots, Fail2ban/SSH alignment, failed systemd
-  units and unmanaged SUID/SGID executables.
+  units, unmanaged SUID/SGID executables, the CPU load per core and that sudo
+  logging is not disabled.
 
 ## Budgets and retention
 

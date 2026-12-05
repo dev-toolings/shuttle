@@ -215,3 +215,34 @@ func TestDockerGatewayMTUMustFitTheDefaultRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestSudoLoggingFailsOnlyWhenLoggingIsTurnedOff(t *testing.T) {
+	// The Ubuntu 24.04 and Debian 13 default: no logfile, sudo logs to syslog.
+	const stock = "Defaults\tenv_reset\nDefaults\tmail_badpass\nDefaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin\"\nDefaults\tuse_pty\n# Defaults:%sudo env_keep += \"HTTP_PROXY\"\n%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n"
+	for name, tc := range map[string]struct {
+		sudoers string
+		want    Status
+	}{
+		"stock syslog":                  {stock, Passed},
+		"syslog disabled":               {stock + "Defaults !syslog\n", Failed},
+		"syslog disabled with logfile":  {stock + "Defaults !syslog, logfile=/var/log/sudo.log\n", Passed},
+		"allowed commands not logged":   {stock + "Defaults !log_allowed\n", Failed},
+		"one user hidden from syslog":   {stock + "Defaults:deploy !syslog\n", Failed},
+		"commented out disable":         {stock + "# Defaults !syslog\n", Passed},
+		"syslog disabled then restored": {stock + "Defaults !syslog\nDefaults syslog=auth\n", Passed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			adapter := scriptedAdapter{respond: func(string) execx.Result { return execx.Result{ExitCode: 0, Stdout: tc.sudoers} }}
+			if got := checkSudoLogging(adapter); got.Status != tc.want || got.Severity != Medium {
+				t.Fatalf("want %s at Medium, got %+v", tc.want, got)
+			}
+		})
+	}
+}
+
+func TestSudoLoggingSkipsUnreadablePolicy(t *testing.T) {
+	adapter := scriptedAdapter{respond: func(string) execx.Result { return execx.Result{ExitCode: 2} }}
+	if got := checkSudoLogging(adapter); got.Status != Skipped {
+		t.Fatalf("an unreadable sudoers policy must be skipped, not judged: %+v", got)
+	}
+}
