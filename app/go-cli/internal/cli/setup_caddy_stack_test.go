@@ -238,6 +238,24 @@ esac
 	}
 }
 
+// Error and proxy logs reach Docker through the default logger, kept by size
+// rather than time: they must not carry visitor identifiers or query strings.
+func TestCaddyDefaultLoggerDropsVisitorData(t *testing.T) {
+	content := caddyfileContent("ops@example.test")
+	global := content[:strings.Index(content, "}\n(shuttle_security)")]
+	for _, line := range []string{
+		"    log default {\n",
+		"                request>headers delete\n",
+		"                request>client_ip delete\n",
+		"                request>remote_ip delete\n",
+		"                request>uri regexp \"[?].*$\" \"\"\n",
+	} {
+		if !strings.Contains(global, line) {
+			t.Fatalf("global options missing %q: %s", line, content)
+		}
+	}
+}
+
 // The edge keeps HSTS unconditional and only defaults the other three, one
 // directive each: a single block would fold the `?` fields into one condition
 // and drop every default as soon as the app sends any of them.

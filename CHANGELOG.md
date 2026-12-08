@@ -1,5 +1,15 @@
 # Shuttle: active changes
 
+## Edge error logs drop visitor data
+
+- The shared Caddy edge's default logger filters every entry: request headers,
+  `client_ip`, `remote_ip` and the query string are deleted. A `reverse_proxy`
+  warning used to carry the visitor IP, the full Referer, CDN geolocation
+  headers and the User-Agent into Docker logs, which rotate by size and so
+  have no time bound. Site `log` blocks (access logs) are unchanged. The
+  Caddyfile config name changes, so the next `setup` replaces the edge's
+  config, which restarts the edge (stop-first, a few seconds without 80/443).
+
 ## Audit fixes: secrets, PostgreSQL, deploy hooks and rollback
 
 - Breaking: native PostgreSQL hosts need `database.backup.recipient`, an age
