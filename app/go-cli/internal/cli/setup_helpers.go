@@ -12,6 +12,24 @@ func caddyfileContent(email string) string {
 	if email != "" {
 		fmt.Fprintf(&b, "    email %s\n", email)
 	}
+	// Error and proxy logs go through the default logger to Docker, which
+	// rotates by size, not time, so they can outlive any retention an app
+	// promises. Unfiltered, a reverse_proxy warning carries every request
+	// header (visitor IP, full Referer, CDN geolocation, User-Agent) and the
+	// query string. Keep what diagnoses the failure: method, host, path, status,
+	// error. An app that needs visitor data logs it in its own access log, with
+	// its own retention. Site `log` blocks stay excluded from this logger.
+	b.WriteString("    log default {\n")
+	b.WriteString("        format filter {\n")
+	b.WriteString("            wrap json\n")
+	b.WriteString("            fields {\n")
+	b.WriteString("                request>headers delete\n")
+	b.WriteString("                request>client_ip delete\n")
+	b.WriteString("                request>remote_ip delete\n")
+	b.WriteString("                request>uri regexp \"[?].*$\" \"\"\n")
+	b.WriteString("            }\n")
+	b.WriteString("        }\n")
+	b.WriteString("    }\n")
 	b.WriteString("}\n")
 	b.WriteString("(shuttle_security) {\n")
 	// HSTS is a property of the domain, not of one application: the edge
