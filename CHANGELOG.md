@@ -1,5 +1,15 @@
 # Shuttle: active changes
 
+## A service keeps its declared log rotation
+
+- A compose service may declare `logging: {driver: json-file, options:
+  {max-size, max-file, compress}}`; Shuttle used to replace it with 10m x 3 in
+  every stack. The rotation stays capped: max-size times max-file at most
+  2 GiB per service, and any other driver or option fails the deploy. Without a
+  declaration, the 10m x 3 default is unchanged. An API writing about 5 MB/h
+  kept under 3 hours of logs, so an incident of the day before could not be
+  read.
+
 ## Go 1.27.5
 
 - The CLI builds with Go 1.27.5, which fixes GO-2026-7038, GO-2026-7049,

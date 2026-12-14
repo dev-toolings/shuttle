@@ -535,7 +535,7 @@ func redisImageForConfig(cfg *config.Config) string {
 
 // hardenService applies the per-service hardening every strategy imposes:
 // a healthcheck, a read-only root filesystem, every capability dropped,
-// tmpfs mounts (always /tmp) and capped json-file logging. security_opt enforces
+// tmpfs mounts (always /tmp) and capped json-file logging (serviceLogging). security_opt enforces
 // no-new-privileges only with Compose; Swarm relies on the daemon default.
 //
 // It is one function on purpose. The Swarm stack and the compose project are
@@ -565,8 +565,74 @@ func hardenService(name string, service map[string]any, requireDigest bool) erro
 	}
 	delete(service, "tmpfs")
 	service["volumes"] = append(existingVolumes(service["volumes"]), writable...)
-	service["logging"] = map[string]any{"driver": "json-file", "options": map[string]any{"max-size": "10m", "max-file": "3"}}
+	logging, err := serviceLogging(service["logging"])
+	if err != nil {
+		return fmt.Errorf("service %s: %w", name, err)
+	}
+	service["logging"] = logging
 	return nil
+}
+
+// maxServiceLogBytes caps what one service's rotated json-file logs may hold
+// on the host (max-size times max-file, before compression).
+const maxServiceLogBytes = 2 << 30
+
+var logSizePattern = regexp.MustCompile(`^([1-9][0-9]*)([kmg])$`)
+
+// serviceLogging returns the json-file logging block of a service. Without a
+// declaration it is the 10m x 3 default. A service may declare a longer
+// rotation: driver json-file only (logs stay on the host), options max-size,
+// max-file and compress, and max-size times max-file at most 2 GiB, so logs
+// stay capped and cannot fill the disk.
+func serviceLogging(declared any) (map[string]any, error) {
+	options := map[string]any{"max-size": "10m", "max-file": "3"}
+	if declared == nil {
+		return map[string]any{"driver": "json-file", "options": options}, nil
+	}
+	block, ok := declared.(map[string]any)
+	if !ok {
+		return nil, errors.New("logging must be a mapping")
+	}
+	for key, value := range block {
+		switch key {
+		case "driver":
+			if driver, _ := value.(string); driver != "json-file" {
+				return nil, fmt.Errorf("logging driver must be json-file, got %v", value)
+			}
+		case "options":
+			declaredOptions, ok := value.(map[string]any)
+			if !ok {
+				return nil, errors.New("logging options must be a mapping")
+			}
+			for option, raw := range declaredOptions {
+				switch option {
+				case "max-size", "max-file", "compress":
+					options[option] = fmt.Sprint(raw)
+				default:
+					return nil, fmt.Errorf("logging option %q is not supported (max-size, max-file, compress)", option)
+				}
+			}
+		default:
+			return nil, fmt.Errorf("logging key %q is not supported (driver, options)", key)
+		}
+	}
+	size := logSizePattern.FindStringSubmatch(options["max-size"].(string))
+	if size == nil {
+		return nil, fmt.Errorf("logging max-size %q must be a positive number followed by k, m or g", options["max-size"])
+	}
+	count, err := strconv.Atoi(options["max-file"].(string))
+	if err != nil || count < 1 {
+		return nil, fmt.Errorf("logging max-file %q must be a positive integer", options["max-file"])
+	}
+	if compress, present := options["compress"]; present && compress != "true" && compress != "false" {
+		return nil, fmt.Errorf("logging compress %q must be true or false", compress)
+	}
+	amount, _ := strconv.ParseInt(size[1], 10, 64)
+	unit := map[string]int64{"k": 1 << 10, "m": 1 << 20, "g": 1 << 30}[size[2]]
+	if amount > maxServiceLogBytes/unit || amount*unit*int64(count) > maxServiceLogBytes {
+		return nil, fmt.Errorf("logging max-size %s x max-file %d exceeds 2g per service", options["max-size"], count)
+	}
+	return map[string]any{"driver": "json-file", "options": options}, nil
 }
 
 func appendSecretReference(current any, source, target string) []any {

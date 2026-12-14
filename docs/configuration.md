@@ -152,7 +152,8 @@ the user allowed to deploy.
 What it keeps: the local build pipeline, an immutable tag per image whose
 identity is proven on the host by image ID before and after `up`, the per-service
 hardening rendered into the file (read-only root filesystem, every capability
-dropped, no-new-privileges, tmpfs on `/tmp`, capped logging, resource limits,
+dropped, no-new-privileges, tmpfs on `/tmp`, capped json-file logging (10m x 3 unless the service
+declares its own rotation, at most 2 GiB), resource limits,
 a healthcheck required on every service, third-party images pinned by digest),
 the origin proof and the availability probe, `current` and `previous` releases
 on the host for `shuttle rollback`, `status`, `logs`, `run` and `destroy` over
