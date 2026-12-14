@@ -1,5 +1,11 @@
 # Shuttle: active changes
 
+## Go 1.27.5
+
+- The CLI builds with Go 1.27.5, which fixes GO-2026-7038, GO-2026-7049,
+  GO-2026-7051 and GO-2026-7052 (encoding/json, net/http and its HTTP/2
+  server) reached by Shuttle in Go 1.27.4.
+
 ## Edge error logs drop visitor data
 
 - The shared Caddy edge's default logger filters every entry: request headers,
