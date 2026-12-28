@@ -41,8 +41,8 @@ Shuttle applies a hardened posture you can verify. It does not claim to make a
 server "100% secure".
 
 The edge's error and proxy logs keep no visitor identifier: request headers,
-client and remote IPs and query strings are filtered out before they reach
-Docker logs. Access logs stay under each application's own `log` block.
+client and remote IPs, query strings, response headers and what looks like a key
+in a path are filtered out before they reach Docker logs. Access logs stay under each application's own `log` block.
 
 ## Installation
 
