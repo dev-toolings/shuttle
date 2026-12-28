@@ -1,5 +1,15 @@
 # Shuttle: active changes
 
+## Edge error logs drop keys held in a path
+
+- The edge's default logger also deletes keys from the logged address (a
+  segment with six capitals or more, or an unbroken run of 32 letters, digits
+  or percent escapes), and the response headers. A calendar feed address holds
+  its key in the path, so a failed call wrote it to Docker logs. Lower case
+  slugs and UUIDs stay readable. The Caddyfile config name changes, so the next
+  `setup` replaces the edge's config, which restarts the edge (stop-first, a
+  few seconds without 80/443).
+
 ## A service keeps its declared log rotation
 
 - A compose service may declare `logging: {driver: json-file, options:

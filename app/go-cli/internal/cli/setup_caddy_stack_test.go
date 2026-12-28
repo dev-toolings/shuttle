@@ -8,6 +8,7 @@ import (
 
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/config"
 	"gopkg.in/yaml.v3"
+	"regexp"
 )
 
 func parseCaddyStack(t *testing.T, cfg config.Caddy) map[string]any {
@@ -248,10 +249,36 @@ func TestCaddyDefaultLoggerDropsVisitorData(t *testing.T) {
 		"                request>headers delete\n",
 		"                request>client_ip delete\n",
 		"                request>remote_ip delete\n",
-		"                request>uri regexp \"[?].*$\" \"\"\n",
+		"                resp_headers delete\n",
 	} {
 		if !strings.Contains(global, line) {
 			t.Fatalf("global options missing %q: %s", line, content)
+		}
+	}
+}
+
+// The filter runs on the raw request address. A key goes whatever its alphabet;
+// what names the failing page stays.
+func TestCaddyDefaultLoggerDropsKeysHeldInAnAddress(t *testing.T) {
+	content := caddyfileContent("")
+	const prefix = "request>uri regexp \""
+	start := strings.Index(content, prefix)
+	if start < 0 {
+		t.Fatalf("no address filter: %s", content)
+	}
+	pattern, _, _ := strings.Cut(content[start+len(prefix):], "\"")
+	filter := regexp.MustCompile(pattern)
+	for address, want := range map[string]string{
+		"/feed/" + strings.Repeat("ab12", 16) + ".ics":                     "/feed/.ics",
+		"/feed/" + strings.Repeat("%61", 64) + ".ics":                      "/feed/.ics",
+		"/invite/q7Zt-Kd3_xWb9-LmR2vYc-8HsNf4-TgUa6Je-PoQ1iX5":             "/invite/",
+		"/reset?token=secret":                                              "/reset",
+		"/annonce/volkswagen-golf-7-1-6-tdi-115-dsg-2018-178-000-km-paris": "/annonce/volkswagen-golf-7-1-6-tdi-115-dsg-2018-178-000-km-paris",
+		"/api/v1/listings/01a2bc18-222b-7854-a64f-a0ec1e4267f0":            "/api/v1/listings/01a2bc18-222b-7854-a64f-a0ec1e4267f0",
+		"/ville/saint-%C3%89tienne-%C3%A0-c%C3%B4t%C3%A9":                  "/ville/saint-%C3%89tienne-%C3%A0-c%C3%B4t%C3%A9",
+	} {
+		if got := filter.ReplaceAllString(address, ""); got != want {
+			t.Errorf("%s logged as %s, want %s", address, got, want)
 		}
 	}
 }

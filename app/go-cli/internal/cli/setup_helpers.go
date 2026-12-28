@@ -26,7 +26,14 @@ func caddyfileContent(email string) string {
 	b.WriteString("                request>headers delete\n")
 	b.WriteString("                request>client_ip delete\n")
 	b.WriteString("                request>remote_ip delete\n")
-	b.WriteString("                request>uri regexp \"[?].*$\" \"\"\n")
+	// A path can be a credential too: a calendar feed or an invitation link
+	// holds its key in a segment. Two shapes go: a segment with six capitals or
+	// more (base64url, dashes included), and an unbroken run of 32 letters,
+	// digits or percent escapes (hexadecimal). Slugs and UUIDs, in lower case
+	// and split by dashes, stay readable. The filter sees the raw address.
+	b.WriteString("                request>uri regexp \"([?].*|(?:[0-9a-z_-]*[A-Z]){6,}[0-9A-Za-z_-]*|[0-9A-Za-z_%]{32,})\" \"\"\n")
+	// Location repeats the request address, Set-Cookie carries a session.
+	b.WriteString("                resp_headers delete\n")
 	b.WriteString("            }\n")
 	b.WriteString("        }\n")
 	b.WriteString("    }\n")
