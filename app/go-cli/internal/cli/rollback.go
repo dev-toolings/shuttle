@@ -9,15 +9,7 @@ import (
 	"github.com/dev-toolings/shuttle/app/go-cli/internal/rootplan"
 )
 
-func rollbackStack(cfg *config.Config, dryRun bool) error {
-	return rollbackStackWithinOperation(cfg, dryRun, nil)
-}
-
-func rollbackStackWithinOperation(cfg *config.Config, dryRun bool, parent *remoteOperation) (operationErr error) {
-	if dryRun {
-		fmt.Printf("[dry-run] Would apply the retained previous stack for %s through the signed root helper.\n", cfg.App)
-		return nil
-	}
+func executeRollback(cfg *config.Config, parent *remoteOperation, target string) (operationErr error) {
 	group, host, err := singleVPS(cfg)
 	if err != nil {
 		return err
@@ -33,7 +25,11 @@ func rollbackStackWithinOperation(cfg *config.Config, dryRun bool, parent *remot
 	// Deploy already refuses a helper without coordinated operations; a
 	// rollback skipped that negotiation and would reach an old helper that
 	// mutates outside the operation journal.
-	if err := ensureRequiredRootHelperCapabilities(cfg, group, host, client); err != nil {
+	required := requiredRootHelperCapabilities(cfg)
+	if target != "" {
+		required = append(required, capabilityReleases)
+	}
+	if err := ensureRootHelperCapabilitiesWithClient(group, host, client, required); err != nil {
 		return err
 	}
 	// A rollback goes through the same signed action and therefore through the
@@ -62,6 +58,7 @@ func rollbackStackWithinOperation(cfg *config.Config, dryRun bool, parent *remot
 	// whose images must stay in the registry, so it has nothing to reclaim.
 	plan, err := rootplan.NewStackAction("stack-rollback", cfg.App, "", cfg.Deploy.PromotionSLOSeconds, 0, identity.OperatorKeyFingerprint, identity.HostKeyFingerprint, time.Now(), 2*time.Minute)
 	if err == nil {
+		plan.Stack.TargetDigest = target
 		plan, err = bindOperationPlan(plan, operationID, operation.kind, cfg.App)
 	}
 	if err == nil {

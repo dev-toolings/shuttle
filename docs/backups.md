@@ -203,3 +203,71 @@ The original application, its database and its volumes remain in service. Recove
 resources are intentionally retained; remove only the exact cluster, systemd
 drop-in, account, volumes, tags and recovery directory named in that report after
 inspection. This initial command does not automate a public production cutover.
+
+## Scheduled captures and recovery drills
+
+Run the following on an always-on Linux operator workstation outside the source
+VPS. Use a private archive directory per source and application. The workstation
+needs the same trusted host records, SSH access and signing key as a manual
+capture. Run the manual preflight first. Arrange for any external writers to
+stop during the maintenance window. The user systemd manager must be available
+at the scheduled time and have the required SSH and optional SDK access.
+
+```sh
+units="$HOME/.config/systemd/user"
+shuttle backup schedule --units-dir "$units" --at 02:00 -- create \
+  --config /private/demo/config.json --output /private/offsite/backups \
+  --recipient age1... --volume demo_redis_data --yes
+```
+
+The example authorizes recurring application downtime at 02:00 local time.
+To include S3 or R2, append the same bucket, region, prefix and optional
+endpoint flags as for a manual capture. Credentials stay in the standard SDK
+chain. Without a bucket the encrypted archive remains on the operator host.
+The native source VPS timer runs independently.
+
+Check the latest capture and test the drill selection before scheduling it.
+
+```sh
+shuttle backup status --app demo --output /private/offsite/backups \
+  --verify-key /private/offsite/root-operations.pub.pem
+
+shuttle backup drill --app demo --output /private/offsite/backups \
+  --identity /private/offsite/shuttle-recovery.agekey \
+  --verify-key /private/offsite/root-operations.pub.pem \
+  --target ops@RECOVERY_HOST --host-key SHA256:... --dry-run
+
+shuttle backup schedule --units-dir "$units" --weekday Sun --at 05:00 -- drill \
+  --app demo --output /private/offsite/backups \
+  --identity /private/offsite/shuttle-recovery.agekey \
+  --verify-key /private/offsite/root-operations.pub.pem \
+  --target ops@RECOVERY_HOST --host-key SHA256:... --yes
+```
+
+A drill selects the latest application archive by signed receipt time and
+runs the isolated restore described above. Use a separate recovery host with
+a different SSH fingerprint. The drill reads the operator copy, so it can
+also run without cloud access. To exercise a specific cloud object instead,
+use `backup fetch` and `backup restore`. Each real drill leaves a stopped
+cluster, account, volumes and image tags on the recovery host. Review its
+report and reclaim those resources before the next drill. Allow enough disk
+space for the retained data on both hosts.
+
+`backup status` checks the latest local ciphertext against its signed receipt.
+It separately displays historical cloud read-back evidence from local capture
+records and the last successful drill with its capture date, verified table
+and volume counts, and elapsed time. It does not query the bucket. A failed
+drill leaves the last success intact. Check the service journal for failures.
+Use `--json` for automation. Keep archives, receipts and status files together.
+
+The scheduler writes new user units without overwriting existing files or
+enabling services. Use absolute paths and generate them with the installed
+Shuttle executable. Replace example placeholders and review the generated
+commands before explicitly enabling the timers. A missed window is skipped.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now shuttle-backup-demo-create.timer
+systemctl --user enable --now shuttle-backup-demo-drill.timer
+systemctl --user list-timers 'shuttle-backup-*'
+```

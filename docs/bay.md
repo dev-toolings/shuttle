@@ -407,6 +407,49 @@ under the preview login and unprivileged OS user. Data and completion marker
 commit together. Migrations should be transactional and restartable.
 Database previews are disposable: down removes their verified DB and role.
 
+## Optional GitHub pull request previews
+
+The [caller](examples/bay-pr.yml) and [reusable workflow](examples/bay-run.yml)
+are templates for a private application repository with trusted contributors.
+They have no effect in this repository. Open, reopen and synchronize events
+publish the current PR head. Closing or merging removes the preview. The job
+summary lists the commit and HTTPS endpoints or the failing stage.
+
+1. Prepare the development host as above. Use a single-repository Bay profile
+   with disposable test data and credentials. Give its preview operator a
+   dedicated clone at the policy's identity repository path. Configure a
+   read-only Git `origin` for the application. Reserve local branches
+   `shuttle-pr-<number>` for this integration and never check them out.
+2. Install [bay-pr.py](../scripts/bay-pr.py) as a root-owned file at
+   `/opt/shuttle/bay-pr.py` outside all worktrees. Provide Python 3, Git,
+   GitHub CLI and Shuttle on the development host. Run the Linux GitHub
+   Actions runner as the preview operator, with the same Bay configuration
+   and access to the clone. The build account needs read access to that clone.
+3. Configure the `bay-previews` [runner group](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access)
+   to allow only `OWNER/REPO/.github/workflows/bay-run.yml@refs/heads/main`
+   on the protected default branch. Use the actual owner and repository.
+   Do not use a general runner or enable this example without that restriction.
+4. Copy the two templates under `.github/workflows/` with their existing names.
+   Replace `OWNER/REPO` in both files, adjust the protected branch if needed,
+   and set the project, clone path, profile and concurrency group in
+   `bay-run.yml`. Merge the reusable workflow before enabling the caller.
+
+The job accepts same-repository PRs by owners, members and collaborators.
+It reads the current state from GitHub after entering a per-PR concurrency
+group, so a delayed close after a reopen reconciles the open PR. Git fetches
+the exact head commit into the reserved local branch without checking out
+PR files. Bay reads committed blobs from that branch. The operator script
+and workflow never come from the PR checkout. The project still builds and
+runs application code, so restrict write access to trusted developers.
+
+If cleanup fails, the local branch remains available for a retry. Re-run
+the job to reconcile the latest state. Keep running `shuttle bay gc` on
+the host for missed events. The reserved branch is local, so expiry remains
+the fallback. Synchronizing does not extend the original TTL. After expiry,
+collect the preview before retrying. To exercise the integration with
+temporary Git repositories and simulated GitHub and Shuttle executables, run
+`bash scripts/tests/bay-pr-test.sh` from the Shuttle repository.
+
 ## Observation and recovery
 
 The VPS ledger in `/var/lib/shuttle/bay/<project>` is authoritative. The

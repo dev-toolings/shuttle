@@ -25,7 +25,8 @@ import (
 
 func newBackupCommand() *cobra.Command {
 	root := &cobra.Command{Use: "backup", Short: "Create encrypted application backups and verify isolated native PostgreSQL restores"}
-	root.AddCommand(newBackupFetchCommand(), newBackupKeygenCommand(), newBackupCreateCommand(), newBackupVerifyCommand(false), newBackupVerifyCommand(true))
+	root.AddCommand(newBackupFetchCommand(), newBackupKeygenCommand(), newBackupCreateCommand(), newBackupVerifyCommand("verify"), newBackupVerifyCommand("restore"),
+		newBackupVerifyCommand("drill"), newBackupStatusCommand(), newBackupScheduleCommand())
 	return root
 }
 
@@ -435,7 +436,9 @@ func newBackupCreateCommand() *cobra.Command {
 	return c
 }
 
-func newBackupVerifyCommand(restore bool) *cobra.Command {
+func newBackupVerifyCommand(mode string) *cobra.Command {
+	drill, restore := mode == "drill", mode != "verify"
+	var app, output string
 	var identityFile, verifyKeyFile, target, hostKey string
 	var port int
 	var yes, dryRun bool
@@ -443,7 +446,11 @@ func newBackupVerifyCommand(restore bool) *cobra.Command {
 	if restore {
 		name, description = "restore", "Restore into a fresh, isolated native PostgreSQL cluster and new Docker volumes"
 	}
-	c := &cobra.Command{Use: name + " <archive.tar.age>", Short: description, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	usage, validateArgs := name+" <archive.tar.age>", cobra.ExactArgs(1)
+	if drill {
+		usage, description, validateArgs = "drill", "Test the latest signed application backup on an isolated recovery host", cobra.NoArgs
+	}
+	c := &cobra.Command{Use: usage, Short: description, Args: validateArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if identityFile == "" || verifyKeyFile == "" {
 			return errors.New("--identity and --verify-key are required; use independently retained local keys")
 		}
@@ -466,9 +473,23 @@ func newBackupVerifyCommand(restore bool) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		started := time.Now()
+		if drill {
+			copies, err := backupInventory(output, app, key)
+			if err != nil {
+				return err
+			}
+			if copies.archive == "" {
+				return errors.New("no committed application backup available for a drill")
+			}
+			args = []string{copies.archive}
+		}
 		receipt, err := backup.ReadReceipt(args[0]+".receipt.json", key)
 		if err != nil {
 			return err
+		}
+		if drill && (receipt.App != app || receipt.HostKey == "" || hostKey == receipt.HostKey || strings.HasSuffix(target, "@"+receipt.Host)) {
+			return errors.New("drill requires a matching application and an isolated target distinct from the source")
 		}
 		file, err := os.Open(args[0])
 		if err != nil {
@@ -498,24 +519,21 @@ func newBackupVerifyCommand(restore bool) *cobra.Command {
 		if !yes {
 			return errors.New("restore requires --yes after verifying its isolated target")
 		}
-		client, err := shuttlessh.NewClientExactWithFingerprint(parts[1], parts[0], port, hostKey)
+		report, err := runBackupRestore(parts[1], parts[0], port, hostKey, manifest.App, archive)
+		if report != "" {
+			fmt.Fprintln(cmd.OutOrStdout(), report)
+		}
 		if err != nil {
 			return err
 		}
-		client.SetOperationTimeout(35 * time.Minute)
-		command, err := backup.PythonCommand(backup.RestoreScript, map[string]string{"app": manifest.App})
-		if err != nil {
-			return err
-		}
-		result := client.RunWithReader(command, archive)
-		if result.Stdout != "" {
-			fmt.Fprintln(cmd.OutOrStdout(), result.Stdout)
-		}
-		if result.Code != 0 {
-			return fmt.Errorf("isolated restore failed: %s", strings.TrimSpace(result.Stderr))
+		if drill {
+			return saveDrillReport(output, receipt, report, started)
 		}
 		return nil
 	}}
+	if drill {
+		addBackupInventoryFlags(c, &app, &output)
+	}
 	c.Flags().StringVar(&identityFile, "identity", "", "local age private recovery identity")
 	c.Flags().StringVar(&verifyKeyFile, "verify-key", "", "trusted Ed25519 verification key PEM retained independently of the backup")
 	if restore {
@@ -526,6 +544,23 @@ func newBackupVerifyCommand(restore bool) *cobra.Command {
 		c.Flags().BoolVar(&dryRun, "dry-run", false, "verify the archive and describe the isolated restore")
 	}
 	return c
+}
+
+var runBackupRestore = func(host, user string, port int, hostKey, app string, archive io.Reader) (string, error) {
+	client, err := shuttlessh.NewClientExactWithFingerprint(host, user, port, hostKey)
+	if err != nil {
+		return "", err
+	}
+	client.SetOperationTimeout(35 * time.Minute)
+	command, err := backup.PythonCommand(backup.RestoreScript, map[string]string{"app": app})
+	if err != nil {
+		return "", err
+	}
+	result := client.RunWithReader(command, archive)
+	if result.Code != 0 {
+		return result.Stdout, fmt.Errorf("isolated restore failed: %s", strings.TrimSpace(result.Stderr))
+	}
+	return result.Stdout, nil
 }
 
 func newBackupFetchCommand() *cobra.Command {

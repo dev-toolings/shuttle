@@ -31,6 +31,8 @@ var rootStackFirstRelease bool
 // stack-apply, before it ran `docker stack deploy`. It is reported to the client
 // in the response and lives here for the same reason as rootStackFirstRelease.
 var rootStackPromotionMode config.PromotionMode
+var rootStackRollbackBase string
+var rootStackUnchanged bool
 
 const rootRefusalControlPrefix = "refused before any mutation: "
 const rootKnownOutcomeControlPrefix = "run command failed: "
@@ -351,7 +353,7 @@ func NewRootHelperCommand() *cobra.Command {
 			var evidence string
 			evidence, err = auditRootOperation(plan)
 			if err == nil {
-				if plan.Audit != nil && plan.Audit.Mode == "infra-images" {
+				if plan.Audit != nil && (plan.Audit.Mode == "infra-images" || plan.Audit.Mode == "releases") {
 					jsonProtocol = true
 					protocolOutput = []byte(evidence)
 				} else {
@@ -422,6 +424,7 @@ func NewRootHelperCommand() *cobra.Command {
 				return errors.New("stack rollback does not accept a payload")
 			}
 			rootStackFirstRelease = false
+			rootStackRollbackBase, rootStackUnchanged = "", false
 			rootStackPromotionMode = ""
 			err = applyRootStack(plan, payload)
 			// Printed on every successful stack-apply, not only for a first
@@ -434,7 +437,7 @@ func NewRootHelperCommand() *cobra.Command {
 				if mode == "" {
 					mode = config.PromotionModeLegacy
 				}
-				protocolOutput, err = json.Marshal(stackPromoteResponse{FirstRelease: rootStackFirstRelease, Mode: string(mode)})
+				protocolOutput, err = json.Marshal(stackPromoteResponse{FirstRelease: rootStackFirstRelease, Mode: string(mode), RollbackBase: rootStackRollbackBase, Unchanged: rootStackUnchanged})
 				if err == nil {
 					protocolOutput = append(protocolOutput, '\n')
 				}

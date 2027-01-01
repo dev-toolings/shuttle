@@ -21,8 +21,9 @@ func TestMonitoringCommandIsAvailableThroughStatusAliasWithoutChangingRootSurfac
 	if err != nil || status == nil || status.Name() != "run" {
 		t.Fatalf("monitoring alias did not resolve its run command: %v %#v", err, status)
 	}
-	if len(root.Commands()) != 18 {
-		t.Fatalf("monitoring should be exposed through the status alias without changing the root command count: %d", len(root.Commands()))
+	canonical, _, err := root.Find([]string{"status", "run"})
+	if err != nil || canonical != status {
+		t.Fatalf("monitoring run must resolve to status run: %v", err)
 	}
 }
 

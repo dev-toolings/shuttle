@@ -492,6 +492,9 @@ func auditRootOperation(plan rootplan.Plan) (string, error) {
 	if plan.Audit != nil && plan.Audit.Mode == "capabilities" {
 		return encodeRootHelperCapabilities()
 	}
+	if plan.Audit != nil && plan.Audit.Mode == "releases" {
+		return auditRetainedReleases(filepath.Join(rootAppStateRoot, plan.Audit.App), plan.Audit.App)
+	}
 	if plan.Audit != nil && plan.Audit.Mode == "status" {
 		command := exec.Command("/usr/bin/docker", "stack", "services", plan.Audit.App, "--format", rootStackStatusFormat)
 		command.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
@@ -1058,6 +1061,7 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 		current := filepath.Join(root, "current.yml")
 		previous := filepath.Join(root, "previous.yml")
 		deployFile := current
+		rollbackFile := previous
 		var retainedStack []byte
 		if plan.Action == "stack-apply" {
 			if err := validateRootStack(payload); err != nil {
@@ -1070,6 +1074,8 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 					return err
 				}
 				retainedStack = existing
+				rootStackUnchanged = bytes.Equal(existing, payload)
+				rootStackRollbackBase = rootplan.PayloadDigest(existing)
 				if err := rejectImplicitInfrastructureMajorChange(existing, payload); err != nil {
 					return err
 				}
@@ -1099,6 +1105,11 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 			if err := ensureSwarmTaskHistoryLimit(); err != nil {
 				rootLog("app=%s swarm: task history limit not enforced: %v", plan.Stack.App, err)
 			}
+			if plan.Stack.Retain > 2 && retainedStack != nil && !bytes.Equal(retainedStack, payload) {
+				if err := archiveDisplacedRelease(previous); err != nil {
+					return fmt.Errorf("retain displaced release: %w", err)
+				}
+			}
 			rotated, err := retainRollbackTarget(current, previous, payload)
 			if err != nil {
 				return err
@@ -1118,8 +1129,14 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 				return err
 			}
 		} else {
-			if _, err := os.Stat(previous); err != nil {
-				return errors.New("no retained previous stack is available")
+			rollbackFile, err = resolveRollbackManifest(root, plan)
+			if err != nil {
+				return err
+			}
+			if rollbackFile != previous {
+				if err := coord.JournalCurrentManifest(phase, plan.Stack.TargetDigest); err != nil {
+					return err
+				}
 			}
 			// An explicit rollback (also used after a failed origin proof)
 			// touches the same volumes as emergency rollback. Reuse its live
@@ -1127,7 +1144,7 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 			// silently downgrade Redis or RabbitMQ over newer data.
 			var cleanup func()
 			var allowed bool
-			deployFile, cleanup, allowed = emergencyRollbackManifest(root, plan.Stack.App, previous)
+			deployFile, cleanup, allowed = emergencyRollbackManifest(root, plan.Stack.App, rollbackFile)
 			defer cleanup()
 			if !allowed {
 				return errors.New("rollback refused: cannot protect live stateful images; inspect the helper journal")
@@ -1286,7 +1303,7 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 			return err
 		}
 		if plan.Action == "stack-rollback" {
-			identical, err := rotateRetainedStacksAfterRollback(current, previous)
+			identical, err := rotateSelectedRelease(current, previous, rollbackFile)
 			if err != nil {
 				return err
 			}
@@ -1304,6 +1321,9 @@ func applyRootStack(plan rootplan.Plan, payload []byte) error {
 			fmt.Fprintln(os.Stderr, "warning: hashvault release confirmation is pending; unseal the vault, then run shuttle secrets sync")
 		}
 		if plan.Action == "stack-apply" {
+			if err := trimArchivedReleases(root, max(2, plan.Stack.Retain)); err != nil {
+				return fmt.Errorf("trim archived releases: %w", err)
+			}
 			collect := collectRootRegistryGarbage
 			if rootActionRunsConcurrently(plan) {
 				collect = func() error { return collectRootRegistryGarbageAlone(plan.Stack.App, plan.OperationID) }
@@ -2475,8 +2495,12 @@ func readRootInfrastructureKeep(currentPath, previousPath, stateRoot, caddyStack
 			continue
 		}
 		keep.appNamespaces[entry.Name()] = true
-		for _, name := range []string{"current.yml", "previous.yml"} {
-			if err := collect(filepath.Join(stateRoot, entry.Name(), name)); err != nil {
+		paths, err := retainedStackPaths(filepath.Join(stateRoot, entry.Name()))
+		if err != nil {
+			return rootInfraKeepSet{}, err
+		}
+		for _, path := range paths {
+			if err := collect(path); err != nil {
 				return rootInfraKeepSet{}, err
 			}
 		}
@@ -3248,8 +3272,12 @@ func rootRegistryKeepDigests(stateRoot, currentPath, previousPath string) (map[s
 		if !entry.IsDir() || !rootAppName.MatchString(entry.Name()) {
 			continue
 		}
-		for _, name := range []string{"current.yml", "previous.yml"} {
-			if err := collect(filepath.Join(stateRoot, entry.Name(), name)); err != nil {
+		paths, err := retainedStackPaths(filepath.Join(stateRoot, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range paths {
+			if err := collect(path); err != nil {
 				return nil, err
 			}
 		}
@@ -3287,8 +3315,12 @@ func rootRetainedStackFilesExist(stateRoot, currentPath, previousPath string) (b
 		if !entry.IsDir() || !rootAppName.MatchString(entry.Name()) {
 			continue
 		}
-		for _, name := range []string{"current.yml", "previous.yml"} {
-			if found, err := exists(filepath.Join(stateRoot, entry.Name(), name)); err != nil || found {
+		paths, err := retainedStackPaths(filepath.Join(stateRoot, entry.Name()))
+		if err != nil {
+			return false, err
+		}
+		for _, path := range paths {
+			if found, err := exists(path); err != nil || found {
 				return found, err
 			}
 		}
@@ -3298,13 +3330,17 @@ func rootRetainedStackFilesExist(stateRoot, currentPath, previousPath string) (b
 
 // rootRegistryOwnedRepositories reads the signed stacks the helper retained.
 // Repository ownership is exact: an application may sweep only repository
-// names in its own current.yml or previous.yml, and any name also retained by
+// names in its own retained manifests, and any name also retained by
 // another application is shared and cannot be swept by either one. A name
 // absent from both retained files may leak registry data, but guessing from an
 // app-name prefix can delete a neighbour's freshly pushed release before its
 // current.yml is written, so those repositories are deliberately not swept.
 func rootRegistryOwnedRepositories(app, currentPath, previousPath, stateRoot string) (owned []string, shared []string, err error) {
-	appRepositories, err := rootRegistryRepositoriesInFiles(currentPath, previousPath)
+	archived, err := archivedStackPaths(filepath.Join(stateRoot, app))
+	if err != nil {
+		return nil, nil, err
+	}
+	appRepositories, err := rootRegistryRepositoriesInFiles(append([]string{currentPath, previousPath}, archived...)...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3326,7 +3362,11 @@ func rootRegistryOwnedRepositories(app, currentPath, previousPath, stateRoot str
 		if !entry.IsDir() || entry.Name() == app || !rootAppName.MatchString(entry.Name()) {
 			continue
 		}
-		other, err := rootRegistryRepositoriesInFiles(filepath.Join(stateRoot, entry.Name(), "current.yml"), filepath.Join(stateRoot, entry.Name(), "previous.yml"))
+		paths, err := retainedStackPaths(filepath.Join(stateRoot, entry.Name()))
+		if err != nil {
+			return nil, nil, err
+		}
+		other, err := rootRegistryRepositoriesInFiles(paths...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read retained stacks for %s: %w", entry.Name(), err)
 		}
@@ -7267,8 +7307,12 @@ var errRootFileNotDurable = errors.New("root file replaced but not durable")
 // target and the undone release would be lost. Any other first-write error
 // changed nothing and returns at once, as before. Both outcomes are joined.
 func swapRetainedStacks(current, previous string) (bool, error) {
+	return swapSelectedRelease(current, previous, previous)
+}
+
+func swapSelectedRelease(current, previous, selected string) (bool, error) {
 	currentBody, currentErr := os.ReadFile(current)
-	previousBody, previousErr := os.ReadFile(previous)
+	previousBody, previousErr := os.ReadFile(selected)
 	if currentErr != nil || previousErr != nil {
 		return false, errors.New("cannot rotate retained stacks after rollback")
 	}
@@ -7281,10 +7325,24 @@ func swapRetainedStacks(current, previous string) (bool, error) {
 }
 
 func rotateRetainedStacksAfterRollback(current, previous string) (bool, error) {
+	return rotateSelectedRelease(current, previous, previous)
+}
+
+func rotateSelectedRelease(current, previous, selected string) (bool, error) {
 	var identical bool
 	err := rootRetainedStacksShared(func() error {
+		if selected != previous {
+			if err := archiveDisplacedRelease(previous); err != nil {
+				return err
+			}
+		}
 		var err error
-		identical, err = swapRetainedStacks(current, previous)
+		identical, err = swapSelectedRelease(current, previous, selected)
+		if err == nil && selected != previous {
+			if err = os.Remove(selected); err == nil {
+				err = syncRootFileDirectory(filepath.Dir(selected))
+			}
+		}
 		return err
 	})
 	return identical, err

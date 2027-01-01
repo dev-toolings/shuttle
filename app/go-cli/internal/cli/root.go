@@ -48,6 +48,7 @@ func NewRootCommand() *cobra.Command {
 		newSkillsCommand(),
 		newRunCommand(),
 		newOperationsCommand(),
+		newReleasesCommand(),
 		newRollbackCommand(),
 		newDestroyCommand(),
 		newUpdateCommand(),

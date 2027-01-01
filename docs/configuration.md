@@ -1123,6 +1123,23 @@ root helper.
 
 ## Recovery contract
 
+Managed Swarm accepts `deploy.retain` from 2 through 10, including the current
+release. Compose keeps two. The default is two. [Release history](releases.md)
+describes the helper requirement, storage cost and digest selection.
+The registry cache budget does not evict images protected by retained releases.
+Reducing retention removes older manifests on the next converged promotion.
+
+The Swarm client checks that explicit and external volume names start with
+`<app>_` before building. The helper also inspects actual ownership and
+driver options on the host. A successful dry run cannot prove those properties.
+
+When `deploy.availability_url` fails its initial check, the client waits for
+recovery after promotion. A successful recovery leaves the unobserved
+interval unknown. If an automatic rollback is needed, the helper must have
+reported the pre-apply digest. An unchanged manifest leaves the manual target
+intact, and a first release has no earlier target. Check `shuttle status`
+and the operation journal after any failed promotion.
+
 `deploy.retain` keeps application stack versions for rollback; it is not data
 retention. Rollback changes the deployed images and configuration without
 reversing database migrations or persistent writes. Keep schema changes

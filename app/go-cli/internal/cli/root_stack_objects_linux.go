@@ -28,35 +28,9 @@ func validateRootStackObjects(ctx context.Context, app string, payload []byte, r
 		}
 		kind := strings.TrimSuffix(section, "s")
 		for _, key := range keys {
-			definition, _ := objects[key].(map[string]any)
-			external, _ := definition["external"].(bool)
-			name := ""
-			if value, ok := definition["name"].(string); ok {
-				name = value
-			}
-			if old, ok := definition["external"].(map[string]any); ok {
-				external = true
-				if name == "" {
-					name, _ = old["name"].(string)
-				}
-			}
-			if name == "" {
-				if external {
-					name = key
-				} else {
-					name = app + "_" + key
-				}
-			}
-			if !namedVolume.MatchString(name) {
-				return fmt.Errorf("%s %q has an invalid object name", kind, name)
-			}
-			if kind == "volume" {
-				if name == "shuttle-edge_shuttle_caddy_data" || name == "shuttle-edge_shuttle_caddy_config" {
-					return fmt.Errorf("volume %s is reserved for the shared edge", name)
-				}
-				if !strings.HasPrefix(name, app+"_") {
-					return fmt.Errorf("volume %s is outside application namespace", name)
-				}
+			name, external, err := stackObjectIdentity(app, kind, key, objects[key])
+			if err != nil {
+				return err
 			}
 			out, err := read(ctx, kind, "inspect", "--format", "{{json .}}", name)
 			if err != nil {
