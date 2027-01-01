@@ -1520,7 +1520,7 @@ func validate(cfg *Config) error {
 		return errors.New("app is required")
 	}
 	if !appNamePattern.MatchString(cfg.App) {
-		return fmt.Errorf("invalid app %q: use lowercase letters, digits, and hyphens", cfg.App)
+		return fmt.Errorf("invalid app %q: use lowercase letters, digits, hyphens, and underscores", cfg.App)
 	}
 	if err := validateProduction(cfg.Production); err != nil {
 		return err
