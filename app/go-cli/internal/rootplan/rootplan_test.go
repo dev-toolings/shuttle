@@ -259,3 +259,36 @@ func TestStackReclaimCarriesOnlyAnApplicationName(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseSignedPlanOptions(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	fp := "SHA256:" + strings.Repeat("A", 43)
+	digest := PayloadDigest([]byte("retained release"))
+	for _, tc := range []struct {
+		action string
+		retain int
+		target string
+		valid  bool
+	}{
+		{"stack-apply", 0, "", true}, {"stack-apply", 10, "", true}, {"stack-apply", 11, "", false}, {"stack-apply", 1, "", false},
+		{"stack-apply", 0, digest, false}, {"stack-rollback", 0, digest, true}, {"stack-rollback", 2, "", false}, {"stack-rollback", 0, "not-a-digest", false},
+	} {
+		body := digest
+		if tc.action == "stack-rollback" {
+			body = ""
+		}
+		plan, err := NewStackAction(tc.action, "demo", body, 30, 0, fp, fp, now, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.Stack.Retain, plan.Stack.TargetDigest = tc.retain, tc.target
+		kind := "deploy"
+		if tc.action == "stack-rollback" {
+			kind = "rollback"
+		}
+		_, err = WithOperationID(plan, strings.Repeat("a", 32), kind, "demo")
+		if (err == nil) != tc.valid {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+	}
+}

@@ -19,6 +19,9 @@ import (
 type remoteOperation struct {
 	id, kind, app         string
 	promotion             string
+	rollbackBase          string
+	rollbackSkip          string
+	revision              string
 	promotionAttempted    bool
 	secretsPhaseAttempted bool
 	refusedBeforeMutation bool

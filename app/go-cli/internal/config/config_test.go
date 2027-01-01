@@ -392,3 +392,15 @@ func TestEffectiveTLSModeCollapsesTheDefaultToACME(t *testing.T) {
 		}
 	}
 }
+
+func TestSwarmReleaseRetentionBounds(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{{"1", false}, {"2", true}, {"3", true}, {"10", true}, {"11", false}} {
+		_, err := loadYAML(t, strings.Replace(validConfig, "retain: 2", "retain: "+tc.value, 1))
+		if (err == nil) != tc.valid {
+			t.Fatalf("retain %s: %v", tc.value, err)
+		}
+	}
+}

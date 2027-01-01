@@ -22,8 +22,8 @@ import (
 
 var composeHostConnector = connectComposeHost
 
-// deployCompose is the compose strategy end to end: build on this machine,
-// stream the images to the host, render and upload the project, `docker
+// deployCompose is the compose strategy end to end: build on the host or
+// stream locally built images, render and upload the project, `docker
 // compose up` as the configured account, prove what runs, keep the previous
 // release, and delete what this run created locally.
 //
@@ -182,7 +182,19 @@ func deployCompose(cfg *config.Config, skipBuild bool, dryRun bool, stages *depl
 		if err != nil {
 			return err
 		}
-		fmt.Println("\n[dry-run] Would build on this machine, stream the images over SSH, and run docker compose as " + composeAccount(cfg))
+		action := "build on this machine"
+		if buildOnHost {
+			action = "build on the host"
+			if skipBuild {
+				action = "reuse images on the host"
+			}
+		} else {
+			if skipBuild {
+				action = "reuse local images"
+			}
+			action += ", stream the images over SSH"
+		}
+		fmt.Printf("\n[dry-run] Would %s and run docker compose as %s\n", action, composeAccount(cfg))
 		fmt.Printf("[dry-run] Version: %s\n", version)
 		fmt.Printf("[dry-run] Host key: %s\n", host.cfgHostKey())
 		fmt.Printf("[dry-run] Platform: %s\n", host.platform)
@@ -194,7 +206,11 @@ func deployCompose(cfg *config.Config, skipBuild bool, dryRun bool, stages *depl
 		if len(secrets.Keys) > 0 {
 			fmt.Printf("[dry-run] Secrets read on the host from %s: %s\n", cfg.Secrets.Host.EnvFile, strings.Join(secrets.Keys, ", "))
 		}
-		fmt.Printf("[dry-run] Remote steps, in order:\n  %s\n  docker load  (streamed)\n  %s\n  %s\n  %s\n",
+		fmt.Println("[dry-run] Remote steps, in order:")
+		if !buildOnHost {
+			fmt.Println("  docker load  (streamed)")
+		}
+		fmt.Printf("  %s\n  %s\n  %s\n  %s\n",
 			composePrepareReleaseCommand(release), composeUpCommand(host.project(), host.composeFile(release), config.DeployWaits(cfg.Deploy.PromotionSLOSeconds).StackConvergence), composeRotateCommand(host.releaseRoot(), releaseVersion, version), composeRetainCommand(host.releaseRoot(), cfg.App))
 		fmt.Printf("\n[dry-run] Generated compose project (environment values are redacted):\n%s\n", redacted)
 		status := host.run(composeStatusCommand(host.project()))

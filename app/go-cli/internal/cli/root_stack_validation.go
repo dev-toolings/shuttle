@@ -20,7 +20,7 @@ var namedVolume = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 // host already retains is judged by validateRetainedRootStack instead, so a
 // policy added here can never block the rollback or the recovery of an
 // application that is serving: the stack was signed and applied under the
-// policy of its time, and it leaves with the next two releases.
+// policy of its time, and it leaves at the configured retention limit.
 func validateRootStack(payload []byte) error {
 	if err := validateRetainedRootStack(payload); err != nil {
 		return err
@@ -158,6 +158,38 @@ func rootStackObjects(document map[string]any, section string) ([]string, map[st
 		return nil, nil, fmt.Errorf("stack %s section is invalid", section)
 	}
 	return slices.Sorted(maps.Keys(objects)), objects, nil
+}
+
+// Resolve both Compose spellings of external objects before the build and
+// again when the helper inspects the actual objects on the host.
+func stackObjectIdentity(app, kind, key string, raw any) (string, bool, error) {
+	definition, _ := raw.(map[string]any)
+	external, _ := definition["external"].(bool)
+	name, _ := definition["name"].(string)
+	if old, ok := definition["external"].(map[string]any); ok {
+		external = true
+		if name == "" {
+			name, _ = old["name"].(string)
+		}
+	}
+	if name == "" {
+		name = key
+		if !external {
+			name = app + "_" + key
+		}
+	}
+	if !namedVolume.MatchString(name) {
+		return "", false, fmt.Errorf("%s %q has an invalid object name", kind, name)
+	}
+	if kind == "volume" {
+		if name == "shuttle-edge_shuttle_caddy_data" || name == "shuttle-edge_shuttle_caddy_config" {
+			return "", false, fmt.Errorf("volume %s is reserved for the shared edge", name)
+		}
+		if !strings.HasPrefix(name, app+"_") {
+			return "", false, fmt.Errorf("volume %s is outside application namespace (expected prefix %s_)", name, app)
+		}
+	}
+	return name, external, nil
 }
 
 // validateRootStackSecrets keeps secrets on the typed operations. Those publish

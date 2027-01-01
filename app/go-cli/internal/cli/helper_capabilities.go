@@ -61,6 +61,7 @@ const (
 	// An older helper rejects the retained infra-images audit after deploy has
 	// reserved an operation, leaving recovery_required before any stack change.
 	capabilityInfraImagesAudit = "infra-images-audit"
+	capabilityReleases         = "retained-releases-v1"
 	// An older coordinator rejects operation-refuse, so failed deploys and runs
 	// fall back to operation-abort and leave recovery_required without a mutation.
 	// This covers journal-proven pre-promotion deploy failures, runs refused
@@ -124,6 +125,7 @@ var rootPlanRequestCapabilities = map[string]string{
 	"audit:debug-services":              "",
 	"audit:debug-tasks":                 "",
 	"audit:infra-images":                capabilityInfraImagesAudit,
+	"audit:releases":                    capabilityReleases,
 	"audit:logs":                        "",
 	"audit:readiness":                   "",
 	"audit:status":                      "",
@@ -154,6 +156,7 @@ func currentRootHelperCapabilities() rootHelperCapabilities {
 		capabilityDestroyRecovery,
 		capabilityDestroySafeOptions,
 		capabilityInfraImagesAudit,
+		capabilityReleases,
 		capabilityOperationRefusal,
 		capabilityHostSecrets64,
 		capabilityHostSecretsOptional,
@@ -254,6 +257,9 @@ func requiredRootHelperCapabilities(cfg *config.Config) []string {
 
 func deployRootHelperCapabilities(cfg *config.Config) []string {
 	required := append(requiredRootHelperCapabilities(cfg), capabilityInfraImagesAudit, capabilityOperationRefusal)
+	if cfg.Deploy.Retain > 2 {
+		required = append(required, capabilityReleases)
+	}
 	if cfg.Deploy.PreDeploy != nil {
 		required = append(required, capabilityPreDeployStackPrepare)
 	}

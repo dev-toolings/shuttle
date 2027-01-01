@@ -65,8 +65,8 @@ func TestSwarmReadyProbeFailureRestoresPreviousRelease(t *testing.T) {
 		}
 		return probeErr
 	}
-	recoveryRollbackStack = func(rollbackCfg *config.Config, dryRun bool, parent *remoteOperation) error {
-		if rollbackCfg != cfg || dryRun || parent != operation {
+	recoveryRollbackStack = func(rollbackCfg *config.Config, parent *remoteOperation, target string) error {
+		if rollbackCfg != cfg || target != rootplan.PayloadDigest([]byte(previous)) || parent != operation {
 			t.Fatal("rollback must use the active deploy operation")
 		}
 		return handle.ExecutePhase(ctx, "stack-rollback", func(context.Context, coord.Record) error {
@@ -84,7 +84,7 @@ func TestSwarmReadyProbeFailureRestoresPreviousRelease(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return ssh.Result{}
+		return ssh.Result{Stdout: `{"rollback_base":"` + rootplan.PayloadDigest([]byte(previous)) + `"}`}
 	}, func() error {
 		return applyRootReadyProbe(plan)
 	})

@@ -150,7 +150,11 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 	if err != nil {
 		return "", err
 	}
-	stack, err = secureStack(stack, cfg, webPort)
+	revision := ""
+	if operation != nil {
+		revision = operation.revision
+	}
+	stack, err = secureStackWithRevision(stack, cfg, webPort, revision)
 	if err != nil {
 		return "", err
 	}
@@ -161,6 +165,9 @@ func deploySwarmToHost(cfg *config.Config, group config.ServerGroup, host string
 	// the registry volume, and only a signed figure may authorise it to delete
 	// registry content to get back under that cap.
 	plan, err := rootplan.NewStackAction("stack-apply", cfg.App, rootplan.PayloadDigest([]byte(stack)), cfg.Deploy.PromotionSLOSeconds, cfg.Retention.RegistryCacheBytes(), identity.OperatorKeyFingerprint, identity.HostKeyFingerprint, time.Now(), 5*time.Minute, cfg.ResolvedInfrastructure["registry"])
+	if err == nil && cfg.Deploy.Retain > 2 {
+		plan.Stack.Retain = cfg.Deploy.Retain
+	}
 	if hook := cfg.Deploy.PreDeploy; err == nil && hook != nil {
 		plan, err = rootplan.WithPreDeploy(plan, hook.Service, hook.Command, hook.TimeoutSeconds)
 	}
@@ -205,6 +212,20 @@ func applySwarmPromotion(cfg *config.Config, operation *remoteOperation, apply f
 	}
 	if operation != nil {
 		operation.promotion = "applied-unverified"
+		// Record the pre-apply target before any client-side gate, including
+		// the ready probe. An older helper cannot attest it.
+		var response stackPromoteResponse
+		err := json.Unmarshal([]byte(result.Stdout), &response)
+		switch {
+		case response.FirstRelease:
+			operation.rollbackSkip = "first release has no earlier manifest"
+		case response.Unchanged:
+			operation.rollbackSkip = "manifest unchanged, manual rollback target preserved"
+		case err != nil || !releaseDigestPattern.MatchString(response.RollbackBase):
+			operation.rollbackSkip = "pre-deploy release unknown, run shuttle helper update"
+		default:
+			operation.rollbackBase = response.RollbackBase
+		}
 	}
 	if len(outcomeOut) > 0 && outcomeOut[0] != nil {
 		*outcomeOut[0] = promotionOutcomeFromPromoteResponse(result.Stdout)
@@ -220,7 +241,9 @@ func applySwarmPromotion(cfg *config.Config, operation *remoteOperation, apply f
 // stack-apply. It is printed on every success: before DEV-DEPL-83 only a first
 // release printed anything, and a missing body meant "not a first release".
 type stackPromoteResponse struct {
-	FirstRelease bool `json:"first_release"`
+	RollbackBase string `json:"rollback_base,omitempty"`
+	Unchanged    bool   `json:"unchanged,omitempty"`
+	FirstRelease bool   `json:"first_release"`
 	// Mode is the promotion mode the helper chose before it deployed, "legacy"
 	// or "capped". A helper that predates the field does not send it.
 	Mode string `json:"mode,omitempty"`
@@ -249,6 +272,10 @@ func firstReleaseFromPromoteResponse(body string) bool {
 }
 
 func secureStack(body string, cfg *config.Config, webPort string) (string, error) {
+	return secureStackWithRevision(body, cfg, webPort, "")
+}
+
+func secureStackWithRevision(body string, cfg *config.Config, webPort, revision string) (string, error) {
 	var root map[string]any
 	if err := yaml.Unmarshal([]byte(body), &root); err != nil {
 		return "", err
@@ -329,6 +356,10 @@ func secureStack(body string, cfg *config.Config, webPort string) (string, error
 			labels, _ := deploy["labels"].(map[string]any)
 			if labels == nil {
 				labels = map[string]any{}
+			}
+			delete(labels, releaseRevisionLabel)
+			if revision != "" {
+				labels[releaseRevisionLabel] = revision
 			}
 			// No domain label on an internal stack: the root helper derives the
 			// Caddy route from that label alone, so withholding it is what makes

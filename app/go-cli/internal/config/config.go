@@ -120,7 +120,7 @@ type ProductionConfig struct {
 
 type RetentionConfig struct {
 	// RegistryCache caps the on-VPS registry volume, which exists only to hold
-	// this host's build cache and the two release manifests `deploy.retain`
+	// this host's build cache and the release manifests `deploy.retain`
 	// keeps. It is enforced after every promotion by the root helper: the
 	// `mode=max` cache a Swarm build exports is rewritten on each deploy, so
 	// without a cap the volume grows by one whole cache manifest per release
@@ -283,11 +283,8 @@ type Deploy struct {
 	Strategy string `yaml:"strategy,omitempty" json:"strategy"`
 	Path     string `yaml:"path,omitempty" json:"path,omitempty"`
 	Timeout  int    `yaml:"timeout,omitempty" json:"timeout"`
-	// Retain is how many past versions stay on the deployment host: image tags
-	// and their releases/<version>.yml snapshot. Every deploy publishes new
-	// commit-qualified tags, so without a cap the host fills up one release at
-	// a time. The live version and the one a rollback would restore are always
-	// kept, whatever this is set to. Default 5.
+	// Retain includes the current and previous slots. Swarm can also keep
+	// older distinct manifests, up to ten total. The default is two.
 	Retain       int       `yaml:"retain,omitempty" json:"retain"`
 	AutoRollback *bool     `yaml:"auto_rollback,omitempty" json:"auto_rollback"`
 	Hooks        Hooks     `yaml:"hooks,omitempty" json:"hooks"`
@@ -1315,7 +1312,7 @@ func (cfg *Config) AllowedSSHUsers() []string {
 
 // Registry cache budget bounds. The floor is roughly one `mode=max` cache
 // manifest of a PHP image (1 to 2 GB) plus the two release manifests Shuttle
-// retains, below which the cap would evict the cache on every single deploy and
+// retains by default, below which the cap would evict the cache on every deploy and
 // turn every build cold. The ceiling only exists so a typo cannot state a
 // budget larger than any VPS disk the product targets.
 const (
@@ -1706,8 +1703,8 @@ func validate(cfg *Config) error {
 	if err := validateUpdateMonitor(cfg.Deploy.UpdateMonitorSeconds); err != nil {
 		return err
 	}
-	if cfg.Deploy.Retain != 2 {
-		return errors.New("deploy.retain must be 2")
+	if cfg.Deploy.Retain < 2 || cfg.Deploy.Retain > 10 || (cfg.UsesCompose() && cfg.Deploy.Retain != 2) {
+		return errors.New("deploy.retain must be 2 for Compose or between 2 and 10 for Swarm")
 	}
 	if err := validateBuildCacheMode(cfg.Deploy.BuildCacheMode); err != nil {
 		return err

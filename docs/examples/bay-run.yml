@@ -1,0 +1,23 @@
+name: Reconcile a Bay preview
+on:
+  workflow_call:
+permissions:
+  pull-requests: read
+jobs:
+  preview:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository == 'OWNER/REPO' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    runs-on:
+      group: bay-previews
+      labels: linux
+    concurrency:
+      group: bay-demo-pr-${{ github.event.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Reconcile the current PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I /opt/shuttle/bay-pr.py demo /srv/worktrees/demo full

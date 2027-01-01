@@ -3,6 +3,8 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -190,17 +192,22 @@ func sortedOperationNames(operations map[string]config.Operation) []string {
 }
 
 func newRollbackCommand() *cobra.Command {
+	var selector string
 	var breakLock bool
 	var flags configFlags
 	var yes bool
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "rollback",
-		Short: "Rollback the application to the previous release",
+		Short: "Roll back to the previous or a selected retained release",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadWithFlags(flags)
 			if err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("to") && (cfg.UsesCompose() || !releaseSelector.MatchString(selector)) {
+				return errors.New("--to requires Swarm and a release digest or at least 12 lowercase hex digits")
 			}
 			if breakLock {
 				if !cfg.UsesCompose() || dryRun {
@@ -214,11 +221,27 @@ func newRollbackCommand() *cobra.Command {
 			if cfg.UsesCompose() {
 				return composeRollback(cfg, dryRun)
 			}
-			return rollbackStack(cfg, dryRun)
+			if dryRun || selector != "" {
+				target, err := selectRollbackRelease(cfg, selector)
+				if err != nil {
+					return err
+				}
+				if dryRun {
+					fmt.Fprintf(cmd.OutOrStdout(), "[dry-run] Rollback target for %s: %s (%s)\n", cfg.App, target.ID, target.Slot)
+					for _, name := range slices.Sorted(maps.Keys(target.Images)) {
+						fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", name, target.Images[name])
+					}
+					fmt.Fprintln(cmd.OutOrStdout(), "Stateful services may retain their live images. Database writes are not reversed.")
+					return nil
+				}
+				return executeRollback(cfg, nil, target.ID)
+			}
+			return executeRollback(cfg, nil, "")
 		},
 	}
 	addConfigFlags(cmd, &flags)
 	cmd.Flags().BoolVar(&yes, "yes", false, "confirm rollback execution")
+	cmd.Flags().StringVar(&selector, "to", "", "select a retained Swarm manifest by digest or unique prefix")
 	cmd.Flags().BoolVar(&breakLock, "break-lock", false, "inspect and manually remove a Compose lock")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would happen without executing")
 	return cmd

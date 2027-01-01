@@ -568,6 +568,9 @@ func deploySwarm(cfg *config.Config, skipBuild bool, dryRun bool, memoryPolicy m
 	// below spend the same mode's shares of the budget; a response without a
 	// mode leaves it legacy.
 	var promotion promotionOutcome
+	if !skipBuild && cleanRevision.MatchString(version) {
+		operation.revision = version
+	}
 	appliedStack, err := deploySwarmToHost(cfg, group, host, parsed, serviceImages, webPort, secretNames, secretPayload, operationID, operation, &promotion)
 	firstRelease := promotion.FirstRelease
 	if err != nil {
@@ -596,24 +599,10 @@ func deploySwarm(cfg *config.Config, skipBuild bool, dryRun bool, memoryPolicy m
 		}
 		return fmt.Errorf("origin proof failed, %s: %w", submitRecoveryRollbackWithinOperation(cfg, operation), err)
 	}
-	if availability == nil && cfg.Deploy.AvailabilityURL != "" {
-		if err := waitForPublicAvailability(cfg, promotion.Mode); err != nil {
-			return fmt.Errorf("public availability never came back, %s: %w", submitRecoveryRollbackWithinOperation(cfg, operation), err)
-		}
-		availability = startAvailabilityProbe(cfg.Deploy.AvailabilityURL, cfg.Deploy.AvailabilityIntervalMS, availabilityURLIsGated(cfg))
+	if err := finishSwarmAvailability(cfg, promotion.Mode, availability, operation); err != nil {
+		return err
 	}
 	promotionDuration := time.Since(promotionStartedAt)
-	availabilityResult := availabilityProbeResult{}
-	if availability != nil {
-		availabilityResult = availability.Stop()
-	}
-	if cfg.Deploy.AvailabilityURL != "" {
-		output.Detail("Availability: %d samples, %d failures", availabilityResult.Samples, availabilityResult.Failures)
-		if availabilityResult.Failures > 0 {
-			return fmt.Errorf("zero-downtime contract missed, %s: %d/%d availability probes failed (first: %s)", submitRecoveryRollbackWithinOperation(cfg, operation), availabilityResult.Failures, availabilityResult.Samples, availabilityResult.FirstFailure)
-		}
-		output.OK("Zero-downtime verified: %d/%d probes succeeded", availabilityResult.Samples, availabilityResult.Samples)
-	}
 	output.Detail("Timing promotion: %s", formatDeployDuration(promotionDuration))
 
 	operation.promotion = "verified"
@@ -641,32 +630,21 @@ func deploySwarm(cfg *config.Config, skipBuild bool, dryRun bool, memoryPolicy m
 		cachePolicy.Build.ProgressResults.snapshot(), firstRelease)
 }
 
-// submitRecoveryRollback asks the host to go back to the retained previous
-// stack and reports, in words the error message can carry, what is actually
-// known about the outcome.
-//
-// The three call sites used to read `_ = rollbackStack(cfg, false)` followed by
-// a message asserting "promotion rolled back". Nobody read that error, and even
-// if they had, the rollback could not have proven the claim: it goes through the
-// same signed action whose convergence wait used to return on a replica count.
-// So Shuttle told operators, during an incident, that production had been
-// restored, with no evidence at all, and an operator who believed it did not
-// go and look. The wait is honest now, so the rollback's exit status finally
-// means something; the wording follows what is actually observed rather than
-// what was hoped.
-func submitRecoveryRollback(cfg *config.Config) string {
-	return submitRecoveryRollbackWithinOperation(cfg, nil)
-}
+var recoveryRollbackStack = executeRollback
 
-var recoveryRollbackStack = rollbackStackWithinOperation
-
+// Automatic recovery must only restore the digest serving at the start of
+// this promotion. The manual previous slot may refer to an older release.
 func submitRecoveryRollbackWithinOperation(cfg *config.Config, operation *remoteOperation) string {
-	if err := recoveryRollbackStack(cfg, false, operation); err != nil {
+	if operation != nil && operation.rollbackSkip != "" {
+		return "automatic rollback skipped: " + operation.rollbackSkip
+	}
+	if operation == nil || !releaseDigestPattern.MatchString(operation.rollbackBase) {
+		return "automatic rollback skipped: missing pre-deploy release identity"
+	}
+	if err := recoveryRollbackStack(cfg, operation, operation.rollbackBase); err != nil {
 		return fmt.Sprintf("and the rollback to the previous release FAILED (%v); check `shuttle status` before anything else", err)
 	}
-	if operation != nil {
-		operation.promotion = "rolled-back"
-	}
+	operation.promotion = "rolled-back"
 	return "the previous release was restored"
 }
 
@@ -680,6 +658,28 @@ func submitRecoveryRollbackWithinOperation(cfg *config.Config, operation *remote
 func finishSwarmDeploy(deploy config.Deploy, promotion, total time.Duration, stages deployStageDurations, builds []buildProgressReport, firstReleaseValues ...bool) error {
 	reportDeploySLO(measureDeploySLO(deploy, promotion, total, firstReleaseValues...), deploySLOReportContext{Stages: stages, Builds: builds})
 	output.OK("Swarm deploy complete (rolling updates)")
+	return nil
+}
+
+// A failed preflight leaves a gap in our observations. A healthy response
+// after promotion can prove recovery, but cannot fill that gap.
+func finishSwarmAvailability(cfg *config.Config, mode config.PromotionMode, availability *availabilityProbe, operation *remoteOperation) error {
+	if cfg.Deploy.AvailabilityURL == "" {
+		return nil
+	}
+	if availability == nil {
+		if err := waitForPublicAvailability(cfg, mode); err != nil {
+			return fmt.Errorf("public availability never came back, %s: %w", submitRecoveryRollbackWithinOperation(cfg, operation), err)
+		}
+		output.Attn("Public service is available again; continuity was not measured because the initial probe failed")
+		return nil
+	}
+	result := availability.Stop()
+	output.Detail("Availability: %d samples, %d failures", result.Samples, result.Failures)
+	if result.Failures > 0 {
+		return fmt.Errorf("zero-downtime contract missed, %s: %d/%d availability probes failed (first: %s)", submitRecoveryRollbackWithinOperation(cfg, operation), result.Failures, result.Samples, result.FirstFailure)
+	}
+	output.OK("Zero-downtime verified: %d/%d probes succeeded", result.Samples, result.Samples)
 	return nil
 }
 
@@ -1268,6 +1268,15 @@ func parseDeployableComposeFiles(cfg *config.Config) (*composeFile, error) {
 	}
 	if err := validateRootStackGlobalSections(parsed.Raw); err != nil {
 		return nil, fmt.Errorf("compose file cannot be deployed through the root helper: %w", err)
+	}
+	keys, volumes, err := rootStackObjects(parsed.Raw, "volumes")
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
+		if _, _, err := stackObjectIdentity(cfg.App, "volume", key, volumes[key]); err != nil {
+			return nil, fmt.Errorf("compose file cannot be deployed through the root helper: %w", err)
+		}
 	}
 	return parsed, nil
 }

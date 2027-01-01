@@ -135,8 +135,10 @@ mandatory ([budgets](docs/configuration.md)).
 ### Hosts you may not modify
 
 On a host you are not allowed to change, `deploy.strategy: compose` deploys
-without `setup`: Shuttle builds on your workstation, sends the images over SSH
-and runs `docker compose` with an existing account named in the configuration
+without `setup`. By default, matching architectures build locally and stream
+images over SSH. Different architectures build on the VPS daemon over SSH.
+Check `deploy --dry-run` for the actual build location and transfer steps.
+Shuttle runs `docker compose` with an existing account named in the configuration
 (`server.user`, `server.host_key`). No root helper, no Swarm, no edge, and
 nobody enforces the hardening rendered in the file: it is the fallback mode,
 documented as such ([strategies](docs/configuration.md#deploy-strategies)).
@@ -217,17 +219,29 @@ the provider's root console.
 
 ## Commands
 
-The public interface has eighteen commands:
+The public interface has nineteen commands:
 
 ```text
 init  infra  setup  deploy  bay  backup  doctor  debug  helper  status  logs
-secrets  skills  run  rollback  destroy  update  operations
+secrets  skills  run  releases  rollback  destroy  update  operations
 ```
+
+Use [`shuttle releases`](docs/releases.md) to compare retained Swarm
+manifests and inspect observed service images. Preview the actual target
+with `shuttle rollback --dry-run` or `shuttle rollback --to <id> --dry-run`.
+After an identical deployment, a failed client check preserves both slots.
+An older helper without evidence of the original release cannot support
+automatic recovery. Update the helper before relying on this behavior.
+
+Swarm preflight checks volume names against the application prefix before
+building. If the public URL fails its initial check, a later success reports
+recovery without claiming measured continuity.
 
 On a development VM or VPS, `shuttle bay up <branch> --profile api|web|full`
 publishes a branch preview. The [Bay operator guide](docs/bay.md) covers
 host preparation, project signing keys, resource budgets, external HTTPS
-verification and resumable removal. The optional `shuttle-bay` agent skill
+verification, resumable removal and optional GitHub pull request workflows.
+The optional `shuttle-bay` agent skill
 ships with `shuttle skills install`. For DNS-01, set `caddy.image` to an
 operator-selected image that includes the DNS provider, pinned by SHA-256 digest.
 The optional Proxmox workstation controller creates and reuses a dedicated
@@ -294,7 +308,7 @@ blobs. Rollback completes inside the platform apply command before cleanup runs.
 | --- | --- |
 | `setup` | Measured budget of 600 seconds by default, configurable from 120 to 7,200 seconds. A safe convergence succeeds even past the budget; the CLI then warns about the overrun. |
 | `deploy` | Measured source-to-production budget, by default per framework: 45 seconds for Laravel and Symfony, 30 seconds for the other presets, configurable from 10 to 600 seconds. A healthy release that exceeds it stays in production and the deploy succeeds with a warning. |
-| Retention | Two releases, 5 GiB of registry cache per application, seven encrypted local PostgreSQL backups and at least 20% free space. Before measuring that space, `deploy` asks the helper to reclaim the images of releases the application has moved past: a host full of its own leftovers is cleaned, not blocked. |
+| Retention | Two releases by default (2 to 10 on managed Swarm via `deploy.retain`), 5 GiB of registry cache per application, seven encrypted local PostgreSQL backups and at least 20% free space. Before measuring that space, `deploy` asks the helper to reclaim images outside the retained set. |
 | Memory | `deploy` refuses a promotion when the host's available memory (`MemAvailable`) is below the sum of the stack's service memory limits. A start-first rolling update needs that margin on top of what runs. The refusal names each service and its limit; lowering `services.<name>.resources.memory` is the answer. Default 768 MiB per service: three services need 2.25 GiB available. |
 | Deploy history | Each real `shuttle deploy` (not `--dry-run`), successful or failed, writes `~/.config/shuttle/history/<app>/YYYY-MM-DD_HH-MM-SS-deploy.log` on the workstation: status, start and end, total duration, the build, push and promotion durations it measured, and the first line of the error. Files older than seven days are removed at the next deploy of that application. A history write that fails only warns. |
 | Container logs | json-file, 10 MiB x 3 per service by default. A service may declare its own rotation in the compose file (`logging.driver: json-file`, options `max-size`, `max-file`, `compress`), capped at 2 GiB per service before compression; any other driver or option is refused. Replacing a Swarm task still drops its logs. |
@@ -309,6 +323,12 @@ blobs. Rollback completes inside the platform apply command before cleanup runs.
 > availability of a single VPS.
 
 ## Backups, versions and CVEs
+
+On a separate operator workstation, [`shuttle backup schedule`](docs/backups.md#scheduled-captures-and-recovery-drills)
+generates inactive user timers for captures and isolated recovery drills.
+`shuttle backup status` checks the latest local archive and shows recorded
+cloud verification and drill results. Captures require a maintenance window.
+Each `shuttle backup drill` leaves isolated resources for inspection.
 
 Encrypted application backups, the isolated native PostgreSQL restore and the
 optional AWS S3 or Cloudflare R2 export are described in the

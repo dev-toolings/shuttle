@@ -73,6 +73,9 @@ type Signature struct {
 }
 
 type StackOperation struct {
+	// TargetDigest identifies a retained manifest, never a path or a payload.
+	TargetDigest  string `json:"target_digest,omitempty"`
+	Retain        int    `json:"retain,omitempty"`
 	App           string `json:"app"`
 	PayloadSHA256 string `json:"payload_sha256"`
 	Remove        bool   `json:"remove,omitempty"`
@@ -606,6 +609,14 @@ func seal(plan Plan) (Plan, error) {
 }
 
 func validate(plan Plan, signed bool) error {
+	if stack := plan.Stack; stack != nil {
+		if stack.TargetDigest != "" && (plan.Action != "stack-rollback" || !contentDigest.MatchString(stack.TargetDigest)) {
+			return errors.New("invalid rollback target digest")
+		}
+		if stack.Retain != 0 && (plan.Action != "stack-apply" || stack.Remove || stack.Retain < 2 || stack.Retain > 10) {
+			return errors.New("release retention requires a promotion and 2 to 10 releases")
+		}
+	}
 	if plan.Bay != nil && plan.Action != "bay" {
 		return errors.New("unexpected bay operation")
 	}
@@ -748,7 +759,7 @@ func validate(plan Plan, signed bool) error {
 			if plan.Audit.App != "" || plan.Audit.Service != "" || plan.Audit.Lines != 0 || plan.Audit.Domain != "" || plan.Audit.HealthPath != "" || plan.Audit.SSHPort != 0 || plan.Audit.Runtime != "" || plan.Audit.Redis || len(plan.Audit.AllowedPublicTCPPorts) != 0 || len(plan.Audit.AllowedSSHUsers) != 0 {
 				return errors.New("baseline audit does not accept stack parameters")
 			}
-		case "status":
+		case "status", "releases":
 			if !appName.MatchString(plan.Audit.App) || plan.Audit.Service != "" || plan.Audit.Lines != 0 || plan.Audit.Domain != "" || plan.Audit.HealthPath != "" || plan.Audit.SSHPort != 0 || plan.Audit.Runtime != "" || plan.Audit.Redis || len(plan.Audit.AllowedPublicTCPPorts) != 0 || len(plan.Audit.AllowedSSHUsers) != 0 {
 				return errors.New("invalid stack status audit")
 			}

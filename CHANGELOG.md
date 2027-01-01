@@ -1,5 +1,24 @@
 # Shuttle: active changes
 
+## Deployment evidence, release selection and recovery drills
+
+- Swarm checks application volume names before building. Compose previews
+  show where images are built or reused and when transfers are necessary.
+  An outage at the start of a promotion no longer leads to a claim of
+  continuous availability after the public endpoint comes back.
+- A failed client check after an identical Swarm deployment preserves the
+  current release and the previous manual target. Changed releases bind
+  automatic rollback to the pre-deployment manifest digest. Update both
+  helper and CLI for automatic rollback.
+- `shuttle releases` lists and compares retained Swarm manifests.
+  `rollback --dry-run` identifies the target and `--to` selects a release.
+  Managed Swarm can retain 2 to 10 releases including the current one.
+  The default remains two.
+- `backup schedule` generates inactive user timers for optional off-host
+  captures and isolated `backup drill` runs. `backup status` distinguishes
+  local verification, recorded cloud read-back and the last successful drill.
+- Bay includes opt-in GitHub workflow examples for trusted pull requests.
+
 ## Edge error logs drop keys held in a path
 
 - The edge's default logger also deletes keys from the logged address (a
