@@ -71,15 +71,16 @@ what runs on the host, depends on the strategy.
 ### Application names
 
 `app` accepts 1 to 63 ASCII characters. Start with a lowercase letter or a
-digit, then use lowercase letters, digits or hyphens. For example, `1demo`
-and `2026-api` are both valid application names. Keep `app` a string in JSON,
-including when it contains only digits.
+digit, then use lowercase letters, digits, hyphens or underscores. For example,
+`1demo`, `2026-api` and `front_web` are valid application names. Keep `app` a
+string in JSON, including when it contains only digits.
 
 The application name stays the same in stack names, resource paths and Caddy
-upstreams. The managed PostgreSQL role and database replace hyphens with
-underscores, add `app_` when the name starts with a digit, then keep the first
-63 characters. For example, `2026-api` uses `app_2026_api`. The host checks
-ownership before changing an existing role or database with the derived name.
+upstreams. The managed PostgreSQL role and database double any underscore,
+then replace hyphens with underscores, add `app_` when the name starts with a
+digit, then keep the first 63 characters. For example, `2026-api` uses
+`app_2026_api` and `front_web` uses `front__web`. The host checks ownership
+before changing an existing role or database with the derived name.
 
 ### Redis image selection
 
